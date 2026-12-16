@@ -4742,6 +4742,186 @@
     }
   }
 
+  var ART_ASSET_PATHS = {
+    bg_abyss_seabed: 'assets/bg_abyss_seabed.jpg',
+    emergency_battery: 'assets/node_emergency_battery.jpg',
+    submarine_cable: 'assets/node_submarine_cable.jpg',
+    generic_module: 'assets/node_generic_module.jpg',
+    surface_uplink: 'assets/node_surface_uplink.jpg',
+    deep_water_intake: 'assets/node_deep_water_intake.jpg',
+    drain_vent: 'assets/node_drain_vent.jpg',
+    hydrothermal_turbine: 'assets/node_hydrothermal_turbine.jpg'
+  };
+
+  var ART_ASSETS = {};
+  var artPreloadDone = false;
+
+  function isArtImageReady(img) {
+    if (!img || !img.complete) {
+      return false;
+    }
+    var nw = Number(img.naturalWidth || img.width || 0);
+    var nh = Number(img.naturalHeight || img.height || 0);
+    return Number.isFinite(nw) && Number.isFinite(nh) && nw > 0 && nh > 0;
+  }
+
+  function preloadArtAssets(forceReload) {
+    var ImageCtor = typeof global.Image === 'function'
+      ? global.Image
+      : (typeof Image === 'function' ? Image : null);
+
+    var keys = Object.keys(ART_ASSET_PATHS);
+    for (var i = 0; i < keys.length; i += 1) {
+      var key = keys[i];
+      var src = ART_ASSET_PATHS[key];
+      var prev = ART_ASSETS[key];
+      if (!forceReload && prev && (prev.loaded || prev.img)) {
+        continue;
+      }
+
+      if (!ImageCtor) {
+        ART_ASSETS[key] = {
+          key: key,
+          src: src,
+          img: null,
+          loaded: false,
+          failed: true
+        };
+        continue;
+      }
+
+      (function (assetKey, assetSrc) {
+        var entry = {
+          key: assetKey,
+          src: assetSrc,
+          img: null,
+          loaded: false,
+          failed: false
+        };
+        ART_ASSETS[assetKey] = entry;
+        try {
+          var img = new ImageCtor();
+          entry.img = img;
+          img.onload = function () {
+            if (isArtImageReady(img)) {
+              entry.loaded = true;
+              entry.failed = false;
+            } else {
+              entry.loaded = false;
+              entry.failed = true;
+            }
+          };
+          img.onerror = function () {
+            entry.loaded = false;
+            entry.failed = true;
+          };
+          img.src = assetSrc;
+          if (isArtImageReady(img)) {
+            entry.loaded = true;
+            entry.failed = false;
+          }
+        } catch (_) {
+          entry.img = null;
+          entry.loaded = false;
+          entry.failed = true;
+        }
+      })(key, src);
+    }
+    artPreloadDone = true;
+  }
+
+  function getArtImage(key) {
+    if (!artPreloadDone) {
+      preloadArtAssets(false);
+    }
+    var entry = ART_ASSETS[key];
+    if (!entry || entry.failed || !entry.img) {
+      return null;
+    }
+    if (!isArtImageReady(entry.img)) {
+      return null;
+    }
+    entry.loaded = true;
+    return entry.img;
+  }
+
+  function drawImageCover(ctx, img, x, y, w, h, zoom, alignX, alignY) {
+    if (!ctx || !img || typeof ctx.drawImage !== 'function') {
+      return false;
+    }
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !(w > 0) || !(h > 0)) {
+      return false;
+    }
+    var iw = Number(img.naturalWidth || img.width || 0);
+    var ih = Number(img.naturalHeight || img.height || 0);
+    if (!Number.isFinite(iw) || !Number.isFinite(ih) || iw <= 0 || ih <= 0) {
+      return false;
+    }
+
+    var z = Number(zoom);
+    if (!Number.isFinite(z) || z <= 0) {
+      z = 1.0;
+    }
+    var ax = clamp(typeof alignX === 'number' ? alignX : 0.5, 0, 1);
+    var ay = clamp(typeof alignY === 'number' ? alignY : 0.5, 0, 1);
+
+    var scale = Math.max(w / iw, h / ih) * z;
+    var drawW = iw * scale;
+    var drawH = ih * scale;
+    var dx = x + (w - drawW) * ax;
+    var dy = y + (h - drawH) * ay;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(drawW) || !Number.isFinite(drawH)) {
+      return false;
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.drawImage(img, dx, dy, drawW, drawH);
+    ctx.restore();
+    return true;
+  }
+
+  function drawNodeBayArt(ctx, artKey, x, y, w, h, radius, zoom, alignX, alignY, options) {
+    var img = getArtImage(artKey);
+    if (!img) {
+      return false;
+    }
+    var opts = options || {};
+    ctx.save();
+    roundRectPath(ctx, x, y, w, h, radius);
+    ctx.fillStyle = '#030d19';
+    ctx.fill();
+    ctx.clip();
+
+    var drawn = drawImageCover(ctx, img, x, y, w, h, zoom, alignX, alignY);
+    if (!drawn) {
+      ctx.restore();
+      return false;
+    }
+
+    // 外周エッジを筐体と自然に馴染ませる控えめな上下ビネット
+    var edgeVignette = ctx.createLinearGradient(x, y, x, y + h);
+    edgeVignette.addColorStop(0, 'rgba(2, 10, 20, 0.24)');
+    edgeVignette.addColorStop(0.18, 'rgba(2, 10, 20, 0)');
+    edgeVignette.addColorStop(0.82, 'rgba(2, 10, 20, 0)');
+    edgeVignette.addColorStop(1, 'rgba(2, 10, 20, 0.28)');
+    ctx.fillStyle = edgeVignette;
+    ctx.fillRect(x, y, w, h);
+
+    // 停止・電力不足時は落ち着いた暗転オーバーレイで稼働状態と明暗差を明確化
+    if (opts.dimmed) {
+      ctx.fillStyle = opts.dimFill || 'rgba(3, 10, 20, 0.45)';
+      ctx.fillRect(x, y, w, h);
+    }
+
+    ctx.restore();
+    return true;
+  }
+
+  preloadArtAssets(false);
+
   function createPartMiniSvgIcon(partId) {
     var svg = '';
     if (partId === 'emergency_battery') {
@@ -4916,382 +5096,427 @@
   // -------------------------------------------------------------------------
 
   function renderBackground(ctx, w, h, time) {
-    // 1. 深海アビス多層グラデーション＋散乱光ドーム（水深2,400mのマリンアビスブルー）
-    var bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-    bgGrad.addColorStop(0, '#0c3b66');
-    bgGrad.addColorStop(0.24, '#082b4d');
-    bgGrad.addColorStop(0.56, '#061f3b');
-    bgGrad.addColorStop(0.82, '#041428');
-    bgGrad.addColorStop(1, '#07233b');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, w, h);
+    var bgArt = getArtImage('bg_abyss_seabed');
 
-    // 海上からの柔らかな深海散乱光ドーム
-    var domeR = Math.max(w, h) * 0.78;
-    var topGlow = ctx.createRadialGradient(w * 0.45, -h * 0.08, 24, w * 0.45, h * 0.16, domeR);
-    topGlow.addColorStop(0, 'rgba(34, 174, 238, 0.34)');
-    topGlow.addColorStop(0.4, 'rgba(14, 96, 158, 0.17)');
-    topGlow.addColorStop(0.75, 'rgba(6, 44, 82, 0.06)');
-    topGlow.addColorStop(1, 'rgba(4, 20, 40, 0)');
-    ctx.fillStyle = topGlow;
-    ctx.fillRect(0, 0, w, h);
+    if (bgArt) {
+      // 1. Nano Banana 高精細深海海底アート背景＋深海ビネット＋揺らぐ光条
+      ctx.fillStyle = '#041428';
+      ctx.fillRect(0, 0, w, h);
+      drawImageCover(ctx, bgArt, 0, 0, w, h, 1.0, 0.5, 0.52);
 
-    // 深層海底からのほのかな地熱・青緑反射グロウ
-    var floorGlow = ctx.createRadialGradient(w * 0.5, h * 0.94, 40, w * 0.5, h * 0.86, w * 0.65);
-    floorGlow.addColorStop(0, 'rgba(18, 92, 128, 0.18)');
-    floorGlow.addColorStop(0.55, 'rgba(10, 56, 86, 0.08)');
-    floorGlow.addColorStop(1, 'rgba(4, 20, 40, 0)');
-    ctx.fillStyle = floorGlow;
-    ctx.fillRect(0, h * 0.45, w, h * 0.55);
+      // 配線と発光ノードが際立つ控えめな深海ビネット＆下部コントラスト調整
+      var centerDim = ctx.createRadialGradient(
+        w * 0.5,
+        h * 0.45,
+        Math.min(w, h) * 0.14,
+        w * 0.5,
+        h * 0.48,
+        Math.max(w, h) * 0.72
+      );
+      centerDim.addColorStop(0, 'rgba(3, 16, 34, 0.14)');
+      centerDim.addColorStop(0.65, 'rgba(2, 12, 26, 0.24)');
+      centerDim.addColorStop(1, 'rgba(1, 7, 18, 0.42)');
+      ctx.fillStyle = centerDim;
+      ctx.fillRect(0, 0, w, h);
 
-    // 緩やかな水深層帯の濃淡うねり
-    ctx.save();
-    for (var sb = 0; sb < 3; sb += 1) {
-      var bandY = h * (0.28 + sb * 0.21);
-      ctx.fillStyle = 'rgba(46, 172, 226, ' + (0.028 - sb * 0.005).toFixed(3) + ')';
-      ctx.beginPath();
-      ctx.moveTo(0, bandY);
-      for (var bx0 = 0; bx0 <= 10; bx0 += 1) {
-        var px0 = (w * bx0) / 10;
-        var py0 = bandY + Math.sin(time * (0.25 + sb * 0.06) + bx0 * 0.8 + sb) * 14;
-        ctx.lineTo(px0, py0);
+      var dockShade = ctx.createLinearGradient(0, h * 0.72, 0, h);
+      dockShade.addColorStop(0, 'rgba(2, 10, 22, 0)');
+      dockShade.addColorStop(1, 'rgba(2, 8, 18, 0.36)');
+      ctx.fillStyle = dockShade;
+      ctx.fillRect(0, h * 0.72, w, h * 0.28);
+
+      // 揺らぐコースティクス＆水中ゴッドレイ（加算合成でアートに生命感を付与）
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      var artRayCount = 5;
+      for (var ari = 0; ari < artRayCount; ari += 1) {
+        var abaseX = w * (0.14 + ari * 0.18) + Math.sin(time * (0.24 + ari * 0.04) + ari * 1.4) * 42;
+        var atopW = 36 + (ari % 3) * 22;
+        var abotShift = 84 + Math.cos(time * 0.21 + ari * 1.1) * 34;
+        var abotW = atopW * 2.4;
+        var aIntensity = 0.034 + 0.018 * Math.sin(time * 0.65 + ari * 2.1);
+
+        var arayGrad = ctx.createLinearGradient(abaseX, 0, abaseX + abotShift * 0.6, h * 0.84);
+        arayGrad.addColorStop(0, 'rgba(72, 232, 255, ' + aIntensity.toFixed(3) + ')');
+        arayGrad.addColorStop(0.5, 'rgba(22, 168, 224, ' + (aIntensity * 0.44).toFixed(3) + ')');
+        arayGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = arayGrad;
+        ctx.beginPath();
+        ctx.moveTo(abaseX - atopW * 0.5, 0);
+        ctx.lineTo(abaseX + atopW * 0.5, 0);
+        ctx.lineTo(abaseX + abotShift + abotW * 0.5, h * 0.88);
+        ctx.lineTo(abaseX + abotShift - abotW * 0.5, h * 0.88);
+        ctx.closePath();
+        ctx.fill();
       }
-      ctx.lineTo(w, bandY + 42);
-      ctx.lineTo(0, bandY + 42);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
 
-    // 2. 視認できる揺らぐコースティクス＆ゴッドレイ（加算合成）
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    var rayCount = 6;
-    for (var ri = 0; ri < rayCount; ri += 1) {
-      var baseX = w * (0.08 + ri * 0.165) + Math.sin(time * (0.24 + ri * 0.04) + ri * 1.5) * 46;
-      var topWidth = 42 + (ri % 3) * 26;
-      var botShift = 105 + Math.cos(time * 0.21 + ri * 1.1) * 42;
-      var botWidth = topWidth * 2.6;
-      var intensity = 0.065 + 0.032 * Math.sin(time * 0.62 + ri * 2.1);
-
-      var rayGrad = ctx.createLinearGradient(baseX, 0, baseX + botShift * 0.65, h * 0.88);
-      rayGrad.addColorStop(0, 'rgba(72, 232, 255, ' + intensity.toFixed(3) + ')');
-      rayGrad.addColorStop(0.45, 'rgba(22, 168, 224, ' + (intensity * 0.48).toFixed(3) + ')');
-      rayGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = rayGrad;
-      ctx.beginPath();
-      ctx.moveTo(baseX - topWidth * 0.5, 0);
-      ctx.lineTo(baseX + topWidth * 0.5, 0);
-      ctx.lineTo(baseX + botShift + botWidth * 0.5, h * 0.92);
-      ctx.lineTo(baseX + botShift - botWidth * 0.5, h * 0.92);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // 上層コースティクス網状リボン（水面波の屈折光帯）
-    for (var cr = 0; cr < 2; cr += 1) {
-      ctx.strokeStyle = 'rgba(92, 236, 255, ' + (0.065 - cr * 0.02).toFixed(3) + ')';
-      ctx.lineWidth = 18 - cr * 6;
-      ctx.beginPath();
-      for (var cs = 0; cs <= 16; cs += 1) {
-        var cx0 = (w * cs) / 16;
-        var cy0 = h * (0.07 + cr * 0.06) + Math.sin(time * (0.75 + cr * 0.25) + cs * 0.72 + cr) * 16;
-        if (cs === 0) ctx.moveTo(cx0, cy0);
-        else ctx.lineTo(cx0, cy0);
+      for (var acr = 0; acr < 2; acr += 1) {
+        ctx.strokeStyle = 'rgba(92, 236, 255, ' + (0.045 - acr * 0.015).toFixed(3) + ')';
+        ctx.lineWidth = 14 - acr * 5;
+        ctx.beginPath();
+        for (var acs = 0; acs <= 16; acs += 1) {
+          var acx = (w * acs) / 16;
+          var acy = h * (0.06 + acr * 0.055) + Math.sin(time * (0.72 + acr * 0.22) + acs * 0.7 + acr) * 13;
+          if (acs === 0) ctx.moveTo(acx, acy);
+          else ctx.lineTo(acx, acy);
+        }
+        ctx.stroke();
       }
-      ctx.stroke();
-    }
-    ctx.restore();
+      ctx.restore();
+    } else {
+      // フォールバック：Canvasプロシージャル深海アビス背景（画像未読込・テスト環境用）
+      var bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+      bgGrad.addColorStop(0, '#0c3b66');
+      bgGrad.addColorStop(0.24, '#082b4d');
+      bgGrad.addColorStop(0.56, '#061f3b');
+      bgGrad.addColorStop(0.82, '#041428');
+      bgGrad.addColorStop(1, '#07233b');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, w, h);
 
-    // 3. ドック（下部125px）に隠れない立体3層海底地形＆遠景深海ランドスケープ
-    var dockClearY = h - 134;
+      var domeR = Math.max(w, h) * 0.78;
+      var topGlow = ctx.createRadialGradient(w * 0.45, -h * 0.08, 24, w * 0.45, h * 0.16, domeR);
+      topGlow.addColorStop(0, 'rgba(34, 174, 238, 0.34)');
+      topGlow.addColorStop(0.4, 'rgba(14, 96, 158, 0.17)');
+      topGlow.addColorStop(0.75, 'rgba(6, 44, 82, 0.06)');
+      topGlow.addColorStop(1, 'rgba(4, 20, 40, 0)');
+      ctx.fillStyle = topGlow;
+      ctx.fillRect(0, 0, w, h);
 
-    // 3a. 最遠景：深海海嶺＆海溝シルエット（左右岸壁から中央h-195..h-155へ連なる）
-    ctx.save();
-    ctx.fillStyle = 'rgba(5, 22, 42, 0.86)';
-    ctx.beginPath();
-    ctx.moveTo(0, h);
-    var farPts = [
-      [0, h * 0.34],
-      [w * 0.07, h * 0.50],
-      [w * 0.14, dockClearY - 68],
-      [w * 0.23, dockClearY - 46],
-      [w * 0.35, dockClearY - 60],
-      [w * 0.47, dockClearY - 38],
-      [w * 0.58, dockClearY - 56],
-      [w * 0.70, dockClearY - 44],
-      [w * 0.82, dockClearY - 72],
-      [w * 0.92, h * 0.48],
-      [w, h * 0.36]
-    ];
-    for (var fi = 0; fi < farPts.length; fi += 1) {
-      ctx.lineTo(farPts[fi][0], farPts[fi][1]);
-    }
-    ctx.lineTo(w, h);
-    ctx.closePath();
-    ctx.fill();
+      var floorGlow = ctx.createRadialGradient(w * 0.5, h * 0.94, 40, w * 0.5, h * 0.86, w * 0.65);
+      floorGlow.addColorStop(0, 'rgba(18, 92, 128, 0.18)');
+      floorGlow.addColorStop(0.55, 'rgba(10, 56, 86, 0.08)');
+      floorGlow.addColorStop(1, 'rgba(4, 20, 40, 0)');
+      ctx.fillStyle = floorGlow;
+      ctx.fillRect(0, h * 0.45, w, h * 0.55);
 
-    // 遠景海嶺リムハイライト
-    ctx.strokeStyle = 'rgba(72, 186, 232, 0.22)';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    for (var fi2 = 0; fi2 < farPts.length; fi2 += 1) {
-      if (fi2 === 0) ctx.moveTo(farPts[fi2][0], farPts[fi2][1]);
-      else ctx.lineTo(farPts[fi2][0], farPts[fi2][1]);
-    }
-    ctx.stroke();
+      ctx.save();
+      for (var sb = 0; sb < 3; sb += 1) {
+        var bandY = h * (0.28 + sb * 0.21);
+        ctx.fillStyle = 'rgba(46, 172, 226, ' + (0.028 - sb * 0.005).toFixed(3) + ')';
+        ctx.beginPath();
+        ctx.moveTo(0, bandY);
+        for (var bx0 = 0; bx0 <= 10; bx0 += 1) {
+          var px0 = (w * bx0) / 10;
+          var py0 = bandY + Math.sin(time * (0.25 + sb * 0.06) + bx0 * 0.8 + sb) * 14;
+          ctx.lineTo(px0, py0);
+        }
+        ctx.lineTo(w, bandY + 42);
+        ctx.lineTo(0, bandY + 42);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
 
-    // 3b. 中景：遠景ケーブル＆中継鉄塔トラス（海嶺と段丘の間に架設）
-    ctx.strokeStyle = 'rgba(42, 134, 178, 0.34)';
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.moveTo(w * 0.04, dockClearY - 52);
-    ctx.quadraticCurveTo(w * 0.22, dockClearY - 22, w * 0.39, dockClearY - 46);
-    ctx.quadraticCurveTo(w * 0.55, dockClearY - 18, w * 0.72, dockClearY - 48);
-    ctx.quadraticCurveTo(w * 0.86, dockClearY - 28, w * 0.97, dockClearY - 56);
-    ctx.stroke();
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      var rayCount = 6;
+      for (var ri = 0; ri < rayCount; ri += 1) {
+        var baseX = w * (0.08 + ri * 0.165) + Math.sin(time * (0.24 + ri * 0.04) + ri * 1.5) * 46;
+        var topWidth = 42 + (ri % 3) * 26;
+        var botShift = 105 + Math.cos(time * 0.21 + ri * 1.1) * 42;
+        var botWidth = topWidth * 2.6;
+        var intensity = 0.065 + 0.032 * Math.sin(time * 0.62 + ri * 2.1);
 
-    // ケーブル沿いにゆっくり走る遠景信号パルス点
-    var cablePulseU = (time * 0.11) % 1;
-    var cpX = w * (0.04 + cablePulseU * 0.93);
-    var cpY = dockClearY - 38 - Math.sin(cablePulseU * Math.PI * 3) * 10;
-    ctx.fillStyle = 'rgba(0, 240, 255, 0.65)';
-    ctx.beginPath();
-    ctx.arc(cpX, cpY, 2.2, 0, Math.PI * 2);
-    ctx.fill();
+        var rayGrad = ctx.createLinearGradient(baseX, 0, baseX + botShift * 0.65, h * 0.88);
+        rayGrad.addColorStop(0, 'rgba(72, 232, 255, ' + intensity.toFixed(3) + ')');
+        rayGrad.addColorStop(0.45, 'rgba(22, 168, 224, ' + (intensity * 0.48).toFixed(3) + ')');
+        rayGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = rayGrad;
+        ctx.beginPath();
+        ctx.moveTo(baseX - topWidth * 0.5, 0);
+        ctx.lineTo(baseX + topWidth * 0.5, 0);
+        ctx.lineTo(baseX + botShift + botWidth * 0.5, h * 0.92);
+        ctx.lineTo(baseX + botShift - botWidth * 0.5, h * 0.92);
+        ctx.closePath();
+        ctx.fill();
+      }
 
-    // 中継鉄塔トラス（3基：視認範囲内に頂部が突き出す高さ）
-    var towerSpecs = [
-      { x: w * 0.18, topY: dockClearY - 64 },
-      { x: w * 0.53, topY: dockClearY - 52 },
-      { x: w * 0.84, topY: dockClearY - 68 }
-    ];
-    for (var ti = 0; ti < towerSpecs.length; ti += 1) {
-      var tw = towerSpecs[ti];
-      ctx.strokeStyle = 'rgba(48, 138, 182, 0.36)';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(tw.x - 11, h - 110);
-      ctx.lineTo(tw.x - 3, tw.topY);
-      ctx.lineTo(tw.x + 3, tw.topY);
-      ctx.lineTo(tw.x + 11, h - 110);
-      // クロスブレース
-      ctx.moveTo(tw.x - 8, tw.topY + 22);
-      ctx.lineTo(tw.x + 6, tw.topY + 11);
-      ctx.moveTo(tw.x + 8, tw.topY + 22);
-      ctx.lineTo(tw.x - 6, tw.topY + 11);
-      ctx.stroke();
+      for (var cr = 0; cr < 2; cr += 1) {
+        ctx.strokeStyle = 'rgba(92, 236, 255, ' + (0.065 - cr * 0.02).toFixed(3) + ')';
+        ctx.lineWidth = 18 - cr * 6;
+        ctx.beginPath();
+        for (var cs = 0; cs <= 16; cs += 1) {
+          var cx0 = (w * cs) / 16;
+          var cy0 = h * (0.07 + cr * 0.06) + Math.sin(time * (0.75 + cr * 0.25) + cs * 0.72 + cr) * 16;
+          if (cs === 0) ctx.moveTo(cx0, cy0);
+          else ctx.lineTo(cx0, cy0);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
 
-      var beaconAlpha = 0.35 + 0.55 * Math.max(0, Math.sin(time * 2.2 + ti * 1.9));
-      ctx.fillStyle = 'rgba(0, 240, 255, ' + beaconAlpha.toFixed(2) + ')';
-      ctx.beginPath();
-      ctx.arc(tw.x, tw.topY - 2, 2.1, 0, Math.PI * 2);
-      ctx.fill();
-    }
+      var dockClearY = h - 134;
 
-    // 3c. 近景：玄武岩の段丘＆左右海溝岩壁（ドック上に出る段丘＋柱状節理エッジ）
-    var nearTerraces = [
-      [
-        [0, h * 0.44],
-        [w * 0.055, h * 0.56],
-        [w * 0.095, h * 0.68],
-        [w * 0.16, dockClearY - 26],
-        [w * 0.28, dockClearY - 14],
-        [w * 0.38, dockClearY - 30],
-        [w * 0.49, dockClearY - 4],
-        [w * 0.61, dockClearY - 24],
-        [w * 0.72, dockClearY - 12],
-        [w * 0.83, dockClearY - 34],
-        [w * 0.91, h * 0.67],
-        [w * 0.95, h * 0.54],
-        [w, h * 0.45]
-      ]
-    ];
-    for (var nti = 0; nti < nearTerraces.length; nti += 1) {
-      var pts = nearTerraces[nti];
-      var rockGrad = ctx.createLinearGradient(0, h * 0.44, 0, h);
-      rockGrad.addColorStop(0, '#071b30');
-      rockGrad.addColorStop(0.55, '#041222');
-      rockGrad.addColorStop(1, '#020a14');
-      ctx.fillStyle = rockGrad;
+      ctx.save();
+      ctx.fillStyle = 'rgba(5, 22, 42, 0.86)';
       ctx.beginPath();
       ctx.moveTo(0, h);
-      for (var pi = 0; pi < pts.length; pi += 1) {
-        ctx.lineTo(pts[pi][0], pts[pi][1]);
+      var farPts = [
+        [0, h * 0.34],
+        [w * 0.07, h * 0.50],
+        [w * 0.14, dockClearY - 68],
+        [w * 0.23, dockClearY - 46],
+        [w * 0.35, dockClearY - 60],
+        [w * 0.47, dockClearY - 38],
+        [w * 0.58, dockClearY - 56],
+        [w * 0.70, dockClearY - 44],
+        [w * 0.82, dockClearY - 72],
+        [w * 0.92, h * 0.48],
+        [w, h * 0.36]
+      ];
+      for (var fi = 0; fi < farPts.length; fi += 1) {
+        ctx.lineTo(farPts[fi][0], farPts[fi][1]);
       }
       ctx.lineTo(w, h);
       ctx.closePath();
       ctx.fill();
 
-      // 玄武岩上面のリムライト（海面青光を受ける岩棚エッジ）
-      ctx.strokeStyle = 'rgba(84, 198, 238, 0.32)';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(72, 186, 232, 0.22)';
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      for (var pi2 = 0; pi2 < pts.length; pi2 += 1) {
-        if (pi2 === 0) ctx.moveTo(pts[pi2][0], pts[pi2][1]);
-        else ctx.lineTo(pts[pi2][0], pts[pi2][1]);
+      for (var fi2 = 0; fi2 < farPts.length; fi2 += 1) {
+        if (fi2 === 0) ctx.moveTo(farPts[fi2][0], farPts[fi2][1]);
+        else ctx.lineTo(farPts[fi2][0], farPts[fi2][1]);
       }
       ctx.stroke();
 
-      // 柱状節理の斜めクラック線
-      ctx.strokeStyle = 'rgba(32, 108, 152, 0.22)';
-      ctx.lineWidth = 1;
-      for (var ck = 1; ck < pts.length - 1; ck += 2) {
-        ctx.beginPath();
-        ctx.moveTo(pts[ck][0], pts[ck][1]);
-        ctx.lineTo(pts[ck][0] + (ck % 4 === 1 ? -14 : 14), pts[ck][1] + 28);
-        ctx.stroke();
-      }
-    }
-
-    // 3d. 深海熱水噴出孔チムニー（ほのかなオレンジ〜シアンの揺らめき熱光と細煙）
-    var chimneys = [
-      { x: w * 0.145, baseY: dockClearY - 22, h: 36, w: 15, phase: 0.3 },
-      { x: w * 0.255, baseY: dockClearY - 12, h: 28, w: 12, phase: 2.1 },
-      { x: w * 0.675, baseY: dockClearY - 16, h: 34, w: 14, phase: 4.0 }
-    ];
-    for (var ci = 0; ci < chimneys.length; ci += 1) {
-      var ch = chimneys[ci];
-      var topY = ch.baseY - ch.h;
-      var pulse = 0.6 + 0.4 * Math.sin(time * 3.1 + ch.phase);
-
-      // チムニー鉱物煙突シルエット
-      ctx.fillStyle = '#071526';
-      ctx.strokeStyle = 'rgba(88, 178, 214, 0.28)';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(42, 134, 178, 0.34)';
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
-      ctx.moveTo(ch.x - ch.w * 0.65, ch.baseY + 12);
-      ctx.lineTo(ch.x - ch.w * 0.45, topY + ch.h * 0.4);
-      ctx.lineTo(ch.x - ch.w * 0.28, topY);
-      ctx.lineTo(ch.x + ch.w * 0.28, topY);
-      ctx.lineTo(ch.x + ch.w * 0.48, topY + ch.h * 0.45);
-      ctx.lineTo(ch.x + ch.w * 0.72, ch.baseY + 12);
-      ctx.closePath();
-      ctx.fill();
+      ctx.moveTo(w * 0.04, dockClearY - 52);
+      ctx.quadraticCurveTo(w * 0.22, dockClearY - 22, w * 0.39, dockClearY - 46);
+      ctx.quadraticCurveTo(w * 0.55, dockClearY - 18, w * 0.72, dockClearY - 48);
+      ctx.quadraticCurveTo(w * 0.86, dockClearY - 28, w * 0.97, dockClearY - 56);
       ctx.stroke();
 
-      // 火口の熱水発光コア（オレンジ＋シアン）
-      var ventGlow = ctx.createRadialGradient(ch.x, topY, 1, ch.x, topY - 4, 24);
-      ventGlow.addColorStop(0, 'rgba(255, 138, 62, ' + (0.48 * pulse).toFixed(2) + ')');
-      ventGlow.addColorStop(0.45, 'rgba(42, 206, 232, ' + (0.22 * pulse).toFixed(2) + ')');
-      ventGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = ventGlow;
+      var cablePulseU = (time * 0.11) % 1;
+      var cpX = w * (0.04 + cablePulseU * 0.93);
+      var cpY = dockClearY - 38 - Math.sin(cablePulseU * Math.PI * 3) * 10;
+      ctx.fillStyle = 'rgba(0, 240, 255, 0.65)';
       ctx.beginPath();
-      ctx.arc(ch.x, topY - 2, 24, 0, Math.PI * 2);
+      ctx.arc(cpX, cpY, 2.2, 0, Math.PI * 2);
       ctx.fill();
 
-      // 揺らめき立ち昇る細煙プリューム
-      for (var sm = 0; sm < 4; sm += 1) {
-        var smU = ((time * 0.28 + sm * 0.25 + ch.phase * 0.1) % 1);
-        var smX = ch.x + Math.sin(time * 1.9 + smU * 5 + ch.phase) * (5 + smU * 8);
-        var smY = topY - 4 - smU * 48;
-        var smR = 2.5 + smU * 6.5;
-        ctx.fillStyle = 'rgba(130, 198, 228, ' + ((1 - smU) * 0.16).toFixed(3) + ')';
+      var towerSpecs = [
+        { x: w * 0.18, topY: dockClearY - 64 },
+        { x: w * 0.53, topY: dockClearY - 52 },
+        { x: w * 0.84, topY: dockClearY - 68 }
+      ];
+      for (var ti = 0; ti < towerSpecs.length; ti += 1) {
+        var tw = towerSpecs[ti];
+        ctx.strokeStyle = 'rgba(48, 138, 182, 0.36)';
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.arc(smX, smY, smR, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // 3e. 発光珊瑚＆深海チューブワーム微発光点群
-    var floraSpots = [
-      { x: w * 0.075, y: h * 0.62, col: '#3df5b4', count: 5 },
-      { x: w * 0.215, y: dockClearY - 19, col: '#00f0ff', count: 6 },
-      { x: w * 0.355, y: dockClearY - 25, col: '#7b8cff', count: 5 },
-      { x: w * 0.625, y: dockClearY - 21, col: '#3df5b4', count: 6 },
-      { x: w * 0.785, y: dockClearY - 22, col: '#4adfff', count: 5 },
-      { x: w * 0.925, y: h * 0.61, col: '#69f0ff', count: 5 }
-    ];
-    for (var fl = 0; fl < floraSpots.length; fl += 1) {
-      var fs = floraSpots[fl];
-      for (var st = 0; st < fs.count; st += 1) {
-        var stemOff = (st - (fs.count - 1) * 0.5) * 4.5;
-        var stemH = 7 + ((fl + st) % 3) * 4;
-        var sway = Math.sin(time * 1.6 + fl * 1.2 + st * 0.8) * 2.2;
-        var tipX = fs.x + stemOff + sway;
-        var tipY = fs.y - stemH;
-
-        ctx.strokeStyle = 'rgba(24, 96, 120, 0.55)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(fs.x + stemOff, fs.y + 3);
-        ctx.quadraticCurveTo(fs.x + stemOff + sway * 0.4, fs.y - stemH * 0.5, tipX, tipY);
+        ctx.moveTo(tw.x - 11, h - 110);
+        ctx.lineTo(tw.x - 3, tw.topY);
+        ctx.lineTo(tw.x + 3, tw.topY);
+        ctx.lineTo(tw.x + 11, h - 110);
+        ctx.moveTo(tw.x - 8, tw.topY + 22);
+        ctx.lineTo(tw.x + 6, tw.topY + 11);
+        ctx.moveTo(tw.x + 8, tw.topY + 22);
+        ctx.lineTo(tw.x - 6, tw.topY + 11);
         ctx.stroke();
 
-        var bioPulse = 0.45 + 0.55 * Math.sin(time * 2.4 + fl + st * 1.3);
-        ctx.fillStyle = hexToRgba(fs.col, bioPulse * 0.72);
+        var beaconAlpha = 0.35 + 0.55 * Math.max(0, Math.sin(time * 2.2 + ti * 1.9));
+        ctx.fillStyle = 'rgba(0, 240, 255, ' + beaconAlpha.toFixed(2) + ')';
         ctx.beginPath();
-        ctx.arc(tipX, tipY, 1.7, 0, Math.PI * 2);
+        ctx.arc(tw.x, tw.topY - 2, 2.1, 0, Math.PI * 2);
         ctx.fill();
       }
-    }
-    ctx.restore();
 
-    // 4. 海中をゆっくり巡回する遠景シルエット（回遊エイ＆小型探査ROVサーチライト）
-    var faunaList = uiState.ambientFauna || [];
-    ctx.save();
-    for (var af = 0; af < faunaList.length; af += 1) {
-      var fn = faunaList[af];
-      var prog = (time * fn.speed + fn.phase * 0.17) % 1.28;
-      var fx = fn.dir > 0 ? (prog - 0.14) * w : (1.14 - prog) * w;
-      var fy = h * fn.ny + Math.sin(time * 0.65 + fn.phase) * 14;
+      var nearTerraces = [
+        [
+          [0, h * 0.44],
+          [w * 0.055, h * 0.56],
+          [w * 0.095, h * 0.68],
+          [w * 0.16, dockClearY - 26],
+          [w * 0.28, dockClearY - 14],
+          [w * 0.38, dockClearY - 30],
+          [w * 0.49, dockClearY - 4],
+          [w * 0.61, dockClearY - 24],
+          [w * 0.72, dockClearY - 12],
+          [w * 0.83, dockClearY - 34],
+          [w * 0.91, h * 0.67],
+          [w * 0.95, h * 0.54],
+          [w, h * 0.45]
+        ]
+      ];
+      for (var nti = 0; nti < nearTerraces.length; nti += 1) {
+        var pts = nearTerraces[nti];
+        var rockGrad = ctx.createLinearGradient(0, h * 0.44, 0, h);
+        rockGrad.addColorStop(0, '#071b30');
+        rockGrad.addColorStop(0.55, '#041222');
+        rockGrad.addColorStop(1, '#020a14');
+        ctx.fillStyle = rockGrad;
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        for (var pi = 0; pi < pts.length; pi += 1) {
+          ctx.lineTo(pts[pi][0], pts[pi][1]);
+        }
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fill();
 
+        ctx.strokeStyle = 'rgba(84, 198, 238, 0.32)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (var pi2 = 0; pi2 < pts.length; pi2 += 1) {
+          if (pi2 === 0) ctx.moveTo(pts[pi2][0], pts[pi2][1]);
+          else ctx.lineTo(pts[pi2][0], pts[pi2][1]);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(32, 108, 152, 0.22)';
+        ctx.lineWidth = 1;
+        for (var ck = 1; ck < pts.length - 1; ck += 2) {
+          ctx.beginPath();
+          ctx.moveTo(pts[ck][0], pts[ck][1]);
+          ctx.lineTo(pts[ck][0] + (ck % 4 === 1 ? -14 : 14), pts[ck][1] + 28);
+          ctx.stroke();
+        }
+      }
+
+      var chimneys = [
+        { x: w * 0.145, baseY: dockClearY - 22, h: 36, w: 15, phase: 0.3 },
+        { x: w * 0.255, baseY: dockClearY - 12, h: 28, w: 12, phase: 2.1 },
+        { x: w * 0.675, baseY: dockClearY - 16, h: 34, w: 14, phase: 4.0 }
+      ];
+      for (var ci = 0; ci < chimneys.length; ci += 1) {
+        var ch = chimneys[ci];
+        var topY = ch.baseY - ch.h;
+        var pulse = 0.6 + 0.4 * Math.sin(time * 3.1 + ch.phase);
+
+        ctx.fillStyle = '#071526';
+        ctx.strokeStyle = 'rgba(88, 178, 214, 0.28)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(ch.x - ch.w * 0.65, ch.baseY + 12);
+        ctx.lineTo(ch.x - ch.w * 0.45, topY + ch.h * 0.4);
+        ctx.lineTo(ch.x - ch.w * 0.28, topY);
+        ctx.lineTo(ch.x + ch.w * 0.28, topY);
+        ctx.lineTo(ch.x + ch.w * 0.48, topY + ch.h * 0.45);
+        ctx.lineTo(ch.x + ch.w * 0.72, ch.baseY + 12);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        var ventGlow = ctx.createRadialGradient(ch.x, topY, 1, ch.x, topY - 4, 24);
+        ventGlow.addColorStop(0, 'rgba(255, 138, 62, ' + (0.48 * pulse).toFixed(2) + ')');
+        ventGlow.addColorStop(0.45, 'rgba(42, 206, 232, ' + (0.22 * pulse).toFixed(2) + ')');
+        ventGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = ventGlow;
+        ctx.beginPath();
+        ctx.arc(ch.x, topY - 2, 24, 0, Math.PI * 2);
+        ctx.fill();
+
+        for (var sm = 0; sm < 4; sm += 1) {
+          var smU = ((time * 0.28 + sm * 0.25 + ch.phase * 0.1) % 1);
+          var smX = ch.x + Math.sin(time * 1.9 + smU * 5 + ch.phase) * (5 + smU * 8);
+          var smY = topY - 4 - smU * 48;
+          var smR = 2.5 + smU * 6.5;
+          ctx.fillStyle = 'rgba(130, 198, 228, ' + ((1 - smU) * 0.16).toFixed(3) + ')';
+          ctx.beginPath();
+          ctx.arc(smX, smY, smR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      var floraSpots = [
+        { x: w * 0.075, y: h * 0.62, col: '#3df5b4', count: 5 },
+        { x: w * 0.215, y: dockClearY - 19, col: '#00f0ff', count: 6 },
+        { x: w * 0.355, y: dockClearY - 25, col: '#7b8cff', count: 5 },
+        { x: w * 0.625, y: dockClearY - 21, col: '#3df5b4', count: 6 },
+        { x: w * 0.785, y: dockClearY - 22, col: '#4adfff', count: 5 },
+        { x: w * 0.925, y: h * 0.61, col: '#69f0ff', count: 5 }
+      ];
+      for (var fl = 0; fl < floraSpots.length; fl += 1) {
+        var fs = floraSpots[fl];
+        for (var st = 0; st < fs.count; st += 1) {
+          var stemOff = (st - (fs.count - 1) * 0.5) * 4.5;
+          var stemH = 7 + ((fl + st) % 3) * 4;
+          var sway = Math.sin(time * 1.6 + fl * 1.2 + st * 0.8) * 2.2;
+          var tipX = fs.x + stemOff + sway;
+          var tipY = fs.y - stemH;
+
+          ctx.strokeStyle = 'rgba(24, 96, 120, 0.55)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(fs.x + stemOff, fs.y + 3);
+          ctx.quadraticCurveTo(fs.x + stemOff + sway * 0.4, fs.y - stemH * 0.5, tipX, tipY);
+          ctx.stroke();
+
+          var bioPulse = 0.45 + 0.55 * Math.sin(time * 2.4 + fl + st * 1.3);
+          ctx.fillStyle = hexToRgba(fs.col, bioPulse * 0.72);
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, 1.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+
+      var faunaList = uiState.ambientFauna || [];
       ctx.save();
-      ctx.translate(fx, fy);
-      ctx.scale(fn.dir * fn.scale, fn.scale);
+      for (var af = 0; af < faunaList.length; af += 1) {
+        var fn = faunaList[af];
+        var prog = (time * fn.speed + fn.phase * 0.17) % 1.28;
+        var fx = fn.dir > 0 ? (prog - 0.14) * w : (1.14 - prog) * w;
+        var fy = h * fn.ny + Math.sin(time * 0.65 + fn.phase) * 14;
 
-      if (fn.kind === 'manta') {
-        var wingFlap = Math.sin(time * 2.4 + fn.phase) * 7;
-        ctx.fillStyle = 'rgba(6, 26, 48, 0.56)';
-        ctx.strokeStyle = 'rgba(78, 198, 240, 0.18)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(20, 0);
-        ctx.quadraticCurveTo(6, -8, -4, -22 + wingFlap);
-        ctx.quadraticCurveTo(-12, -8, -14, 0);
-        ctx.lineTo(-34, Math.sin(time * 3 + fn.phase) * 3);
-        ctx.lineTo(-14, 2);
-        ctx.quadraticCurveTo(-10, 10, -4, 20 - wingFlap * 0.7);
-        ctx.quadraticCurveTo(7, 8, 20, 0);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      } else if (fn.kind === 'rov') {
-        // 小型探査ROV機体シルエット
-        ctx.fillStyle = 'rgba(9, 32, 56, 0.72)';
-        ctx.strokeStyle = 'rgba(96, 216, 255, 0.28)';
-        ctx.lineWidth = 1;
-        roundRectPath(ctx, -12, -6, 22, 11, 3);
-        ctx.fill();
-        ctx.stroke();
+        ctx.save();
+        ctx.translate(fx, fy);
+        ctx.scale(fn.dir * fn.scale, fn.scale);
 
-        // ROV サーチライト光円錐
-        var coneGrad = ctx.createLinearGradient(10, 0, 108, 0);
-        coneGrad.addColorStop(0, 'rgba(130, 248, 255, 0.18)');
-        coneGrad.addColorStop(0.55, 'rgba(56, 214, 255, 0.06)');
-        coneGrad.addColorStop(1, 'rgba(56, 214, 255, 0)');
-        ctx.fillStyle = coneGrad;
-        ctx.beginPath();
-        ctx.moveTo(10, -2);
-        ctx.lineTo(108, -22);
-        ctx.lineTo(108, 24);
-        ctx.lineTo(10, 3);
-        ctx.closePath();
-        ctx.fill();
+        if (fn.kind === 'manta') {
+          var wingFlap = Math.sin(time * 2.4 + fn.phase) * 7;
+          ctx.fillStyle = 'rgba(6, 26, 48, 0.56)';
+          ctx.strokeStyle = 'rgba(78, 198, 240, 0.18)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(20, 0);
+          ctx.quadraticCurveTo(6, -8, -4, -22 + wingFlap);
+          ctx.quadraticCurveTo(-12, -8, -14, 0);
+          ctx.lineTo(-34, Math.sin(time * 3 + fn.phase) * 3);
+          ctx.lineTo(-14, 2);
+          ctx.quadraticCurveTo(-10, 10, -4, 20 - wingFlap * 0.7);
+          ctx.quadraticCurveTo(7, 8, 20, 0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        } else if (fn.kind === 'rov') {
+          ctx.fillStyle = 'rgba(9, 32, 56, 0.72)';
+          ctx.strokeStyle = 'rgba(96, 216, 255, 0.28)';
+          ctx.lineWidth = 1;
+          roundRectPath(ctx, -12, -6, 22, 11, 3);
+          ctx.fill();
+          ctx.stroke();
 
-        // ヘッドライト点＆後部スラスター微小光
-        ctx.fillStyle = 'rgba(184, 254, 255, 0.65)';
-        ctx.beginPath();
-        ctx.arc(10, 0.5, 1.8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(255, 184, 77, 0.45)';
-        ctx.beginPath();
-        ctx.arc(-13, -1, 1.4, 0, Math.PI * 2);
-        ctx.fill();
+          var coneGrad = ctx.createLinearGradient(10, 0, 108, 0);
+          coneGrad.addColorStop(0, 'rgba(130, 248, 255, 0.18)');
+          coneGrad.addColorStop(0.55, 'rgba(56, 214, 255, 0.06)');
+          coneGrad.addColorStop(1, 'rgba(56, 214, 255, 0)');
+          ctx.fillStyle = coneGrad;
+          ctx.beginPath();
+          ctx.moveTo(10, -2);
+          ctx.lineTo(108, -22);
+          ctx.lineTo(108, 24);
+          ctx.lineTo(10, 3);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = 'rgba(184, 254, 255, 0.65)';
+          ctx.beginPath();
+          ctx.arc(10, 0.5, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(255, 184, 77, 0.45)';
+          ctx.beginPath();
+          ctx.arc(-13, -1, 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       }
       ctx.restore();
     }
-    ctx.restore();
 
     // 5. 最背面の控えめな深海環境テレメトリ水深目盛り
     ctx.save();
@@ -6082,7 +6307,7 @@
 
     ctx.save();
 
-    // 1. 状態別外部オーラ（過熱赤警報／冷却120%結晶オーラ／選択リング）
+    // 1. 状態別外部オーラ（過熱赤警報／排熱詰まり警報／冷却120%結晶オーラ／選択リング）
     if (node.isOverheated) {
       var ohPulse = 0.5 + 0.5 * Math.sin(time * 9.5);
       roundRectPath(ctx, node.x - 5, node.y - 5, node.width + 10, node.height + 10, 15);
@@ -6090,6 +6315,15 @@
       ctx.lineWidth = 2.6;
       ctx.shadowColor = '#ff3b5c';
       ctx.shadowBlur = 18;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    } else if (node.isWasteBlocked || node.status === 'waste_blocked') {
+      var wbPulse = 0.5 + 0.5 * Math.sin(time * 8.2);
+      roundRectPath(ctx, node.x - 5, node.y - 5, node.width + 10, node.height + 10, 15);
+      ctx.strokeStyle = 'rgba(255, 118, 52, ' + (0.45 + wbPulse * 0.45).toFixed(2) + ')';
+      ctx.lineWidth = 2.4;
+      ctx.shadowColor = '#ff7634';
+      ctx.shadowBlur = 16;
       ctx.stroke();
       ctx.shadowBlur = 0;
     } else if (node.isCoolBoosted) {
@@ -6463,117 +6697,168 @@
   function drawEmergencyBatteryInternals(ctx, node, ix, iy, iw, ih, time) {
     var windowH = ih - 18;
     var activeGlow = 0.6 + 0.4 * Math.sin(time * 5.2);
-
-    // 1. 耐圧コンデンサ収容ベイ
-    roundRectPath(ctx, ix, iy, iw, windowH, 6);
-    var bayBg = ctx.createLinearGradient(ix, iy, ix, iy + windowH);
-    bayBg.addColorStop(0, 'rgba(6, 18, 34, 0.94)');
-    bayBg.addColorStop(1, 'rgba(2, 9, 19, 0.94)');
-    ctx.fillStyle = bayBg;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(224, 174, 76, 0.48)';
-    ctx.lineWidth = 1.05;
-    ctx.stroke();
-
-    // 上下真鍮バスバー（全セルを並列接続する電極レール）
-    var busLeft = ix + 6;
-    var busRight = ix + iw - 28;
-    ctx.fillStyle = '#7a5416';
-    ctx.fillRect(busLeft, iy + 3, busRight - busLeft, 2.2);
-    ctx.fillRect(busLeft, iy + windowH - 5.2, busRight - busLeft, 2.2);
-    ctx.fillStyle = 'rgba(255, 224, 130, 0.45)';
-    ctx.fillRect(busLeft, iy + 3, busRight - busLeft, 0.8);
-
-    // 2. 4本の高密度ガラス蓄電セル
-    var cellCount = 4;
-    var padX = 7;
-    var cellAreaW = iw - padX * 2 - 25;
-    var cellW = (cellAreaW - (cellCount - 1) * 4) / cellCount;
-    var cellH = Math.max(12, windowH - 12);
     var chargeCycle = clamp(node.processTimer / Math.max(0.1, node.effectiveInterval), 0, 1);
 
-    for (var c = 0; c < cellCount; c += 1) {
-      var bx = ix + padX + c * (cellW + 4);
-      var by = iy + 6;
-      var lit = c < Math.floor(chargeCycle * cellCount) + 1;
+    var hasArt = drawNodeBayArt(ctx, 'emergency_battery', ix, iy, iw, windowH, 6, 1.24, 0.5, 0.5, {
+      dimmed: false
+    });
 
-      // セル外装ガラス管＆端子キャップ
-      ctx.fillStyle = 'rgba(18, 36, 56, 0.65)';
-      roundRectPath(ctx, bx, by, cellW, cellH, 3);
+    if (hasArt) {
+      // アート上の4本放電コイルへ重畳する生きている電気アーク＆蓄電パルス
+      ctx.save();
+      roundRectPath(ctx, ix, iy, iw, windowH, 6);
+      ctx.clip();
+
+      ctx.globalCompositeOperation = 'lighter';
+      var coreGlow = ctx.createRadialGradient(
+        ix + iw * 0.5,
+        iy + windowH * 0.5,
+        3,
+        ix + iw * 0.5,
+        iy + windowH * 0.5,
+        iw * 0.44
+      );
+      coreGlow.addColorStop(0, 'rgba(255, 214, 86, ' + (0.14 + activeGlow * 0.12).toFixed(2) + ')');
+      coreGlow.addColorStop(1, 'rgba(255, 180, 40, 0)');
+      ctx.fillStyle = coreGlow;
+      ctx.fillRect(ix, iy, iw, windowH);
+
+      // 4本コイル間を走る高圧スパークアーク
+      ctx.strokeStyle = 'rgba(255, 245, 178, ' + (0.48 + 0.36 * activeGlow).toFixed(2) + ')';
+      ctx.lineWidth = 1.25;
+      ctx.shadowColor = '#ffd84d';
+      ctx.shadowBlur = 7;
+      ctx.beginPath();
+      var sparkSteps = 6;
+      var sx0 = ix + iw * 0.24;
+      var sx1 = ix + iw * 0.76;
+      for (var sp = 0; sp <= sparkSteps; sp += 1) {
+        var u = sp / sparkSteps;
+        var px = sx0 + (sx1 - sx0) * u;
+        var py = iy + windowH * 0.5 + Math.sin(time * 22 + sp * 2.1) * 4.5;
+        if (sp === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      // 最下部に控えめな蓄電サイクルシークバー
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = 'rgba(4, 14, 26, 0.65)';
+      ctx.fillRect(ix + 8, iy + windowH - 4.5, iw - 16, 2.5);
+      ctx.fillStyle = '#ffd84d';
+      ctx.fillRect(ix + 8, iy + windowH - 4.5, (iw - 16) * chargeCycle, 2.5);
+      ctx.restore();
+
+      roundRectPath(ctx, ix, iy, iw, windowH, 6);
+      ctx.strokeStyle = 'rgba(224, 174, 76, 0.65)';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    } else {
+      // フォールバック：高精細プロシージャルコンデンサセル
+      roundRectPath(ctx, ix, iy, iw, windowH, 6);
+      var bayBg = ctx.createLinearGradient(ix, iy, ix, iy + windowH);
+      bayBg.addColorStop(0, 'rgba(6, 18, 34, 0.94)');
+      bayBg.addColorStop(1, 'rgba(2, 9, 19, 0.94)');
+      ctx.fillStyle = bayBg;
       ctx.fill();
-      ctx.fillStyle = '#9e7020';
-      ctx.fillRect(bx + 2, by - 1, cellW - 4, 2);
-      ctx.fillRect(bx + 2, by + cellH - 1, cellW - 4, 2);
+      ctx.strokeStyle = 'rgba(224, 174, 76, 0.48)';
+      ctx.lineWidth = 1.05;
+      ctx.stroke();
 
-      if (lit) {
-        var cg = ctx.createLinearGradient(bx, by, bx, by + cellH);
-        cg.addColorStop(0, '#fff9c4');
-        cg.addColorStop(0.45, '#ffd84d');
-        cg.addColorStop(1, '#cf8516');
-        ctx.fillStyle = cg;
-        ctx.shadowColor = '#ffd84d';
-        ctx.shadowBlur = 8;
-        roundRectPath(ctx, bx + 1.2, by + 1.4, cellW - 2.4, cellH - 2.8, 2);
+      var busLeft = ix + 6;
+      var busRight = ix + iw - 28;
+      ctx.fillStyle = '#7a5416';
+      ctx.fillRect(busLeft, iy + 3, busRight - busLeft, 2.2);
+      ctx.fillRect(busLeft, iy + windowH - 5.2, busRight - busLeft, 2.2);
+      ctx.fillStyle = 'rgba(255, 224, 130, 0.45)';
+      ctx.fillRect(busLeft, iy + 3, busRight - busLeft, 0.8);
+
+      var cellCount = 4;
+      var padX = 7;
+      var cellAreaW = iw - padX * 2 - 25;
+      var cellW = (cellAreaW - (cellCount - 1) * 4) / cellCount;
+      var cellH = Math.max(12, windowH - 12);
+
+      for (var c = 0; c < cellCount; c += 1) {
+        var bx = ix + padX + c * (cellW + 4);
+        var by = iy + 6;
+        var lit = c < Math.floor(chargeCycle * cellCount) + 1;
+
+        ctx.fillStyle = 'rgba(18, 36, 56, 0.65)';
+        roundRectPath(ctx, bx, by, cellW, cellH, 3);
         ctx.fill();
-        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#9e7020';
+        ctx.fillRect(bx + 2, by - 1, cellW - 4, 2);
+        ctx.fillRect(bx + 2, by + cellH - 1, cellW - 4, 2);
 
-        // ガラス管表面ハイライト＆容量目盛
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
-        ctx.fillRect(bx + 2.4, by + 2.5, 1.5, cellH - 5);
+        if (lit) {
+          var cg = ctx.createLinearGradient(bx, by, bx, by + cellH);
+          cg.addColorStop(0, '#fff9c4');
+          cg.addColorStop(0.45, '#ffd84d');
+          cg.addColorStop(1, '#cf8516');
+          ctx.fillStyle = cg;
+          ctx.shadowColor = '#ffd84d';
+          ctx.shadowBlur = 8;
+          roundRectPath(ctx, bx + 1.2, by + 1.4, cellW - 2.4, cellH - 2.8, 2);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+          ctx.fillRect(bx + 2.4, by + 2.5, 1.5, cellH - 5);
+        }
+
+        ctx.strokeStyle = 'rgba(12, 24, 40, 0.68)';
+        ctx.lineWidth = 0.8;
+        for (var tk = 1; tk <= 2; tk += 1) {
+          var tky = by + (cellH * tk) / 3;
+          ctx.beginPath();
+          ctx.moveTo(bx + 2, tky);
+          ctx.lineTo(bx + cellW - 2, tky);
+          ctx.stroke();
+        }
       }
 
-      ctx.strokeStyle = 'rgba(12, 24, 40, 0.68)';
-      ctx.lineWidth = 0.8;
-      for (var tk = 1; tk <= 2; tk += 1) {
-        var tky = by + (cellH * tk) / 3;
+      var arcStartX = busRight - 2;
+      var boltX = ix + iw - 14.5;
+      var boltY = iy + windowH * 0.5;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(122, 252, 255, ' + (0.35 + 0.45 * activeGlow).toFixed(2) + ')';
+      ctx.lineWidth = 1.15;
+      ctx.shadowColor = '#7afcff';
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.moveTo(arcStartX, iy + 8);
+      ctx.lineTo(arcStartX + 4, boltY - 4 + Math.sin(time * 24) * 2.2);
+      ctx.lineTo(boltX - 5, boltY + Math.cos(time * 31) * 2.0);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.strokeStyle = 'rgba(216, 136, 46, 0.72)';
+      ctx.lineWidth = 1.5;
+      for (var cr = -7; cr <= 7; cr += 4.6) {
         ctx.beginPath();
-        ctx.moveTo(bx + 2, tky);
-        ctx.lineTo(bx + cellW - 2, tky);
+        ctx.moveTo(boltX - 7, boltY + cr);
+        ctx.lineTo(boltX + 7, boltY + cr - 1.2);
         ctx.stroke();
       }
-    }
 
-    // 3. セル〜インダクタ間の高圧放電アーク（なめらかな決定論的スパーク）
-    var arcStartX = busRight - 2;
-    var boltX = ix + iw - 14.5;
-    var boltY = iy + windowH * 0.5;
-    ctx.save();
-    ctx.strokeStyle = 'rgba(122, 252, 255, ' + (0.35 + 0.45 * activeGlow).toFixed(2) + ')';
-    ctx.lineWidth = 1.15;
-    ctx.shadowColor = '#7afcff';
-    ctx.shadowBlur = 6;
-    ctx.beginPath();
-    ctx.moveTo(arcStartX, iy + 8);
-    ctx.lineTo(arcStartX + 4, boltY - 4 + Math.sin(time * 24) * 2.2);
-    ctx.lineTo(boltX - 5, boltY + Math.cos(time * 31) * 2.0);
-    ctx.stroke();
-    ctx.restore();
-
-    // 4. 右側の銅巻線コイル＋高圧稲妻インジケータ
-    ctx.save();
-    ctx.strokeStyle = 'rgba(216, 136, 46, 0.72)';
-    ctx.lineWidth = 1.5;
-    for (var cr = -7; cr <= 7; cr += 4.6) {
+      ctx.strokeStyle = 'rgba(255, 224, 102, ' + (0.65 + 0.35 * Math.sin(time * 6)).toFixed(2) + ')';
+      ctx.fillStyle = '#fff5ad';
+      ctx.shadowColor = '#ffd84d';
+      ctx.shadowBlur = 11;
       ctx.beginPath();
-      ctx.moveTo(boltX - 7, boltY + cr);
-      ctx.lineTo(boltX + 7, boltY + cr - 1.2);
-      ctx.stroke();
+      ctx.moveTo(boltX + 2, boltY - 9.5);
+      ctx.lineTo(boltX - 5, boltY + 1);
+      ctx.lineTo(boltX, boltY + 1);
+      ctx.lineTo(boltX - 3, boltY + 9.5);
+      ctx.lineTo(boltX + 5, boltY - 1);
+      ctx.lineTo(boltX, boltY - 1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
     }
-
-    ctx.strokeStyle = 'rgba(255, 224, 102, ' + (0.65 + 0.35 * Math.sin(time * 6)).toFixed(2) + ')';
-    ctx.fillStyle = '#fff5ad';
-    ctx.shadowColor = '#ffd84d';
-    ctx.shadowBlur = 11;
-    ctx.beginPath();
-    ctx.moveTo(boltX + 2, boltY - 9.5);
-    ctx.lineTo(boltX - 5, boltY + 1);
-    ctx.lineTo(boltX, boltY + 1);
-    ctx.lineTo(boltX - 3, boltY + 9.5);
-    ctx.lineTo(boltX + 5, boltY - 1);
-    ctx.lineTo(boltX, boltY - 1);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
 
     // 下部出力プレート（左右インセット・リベット/右ポート非干渉）
     drawNodeFooterBar(
@@ -6599,76 +6884,102 @@
     var midY = iy + screenH * 0.5;
     var midX = ix + iw * 0.5;
 
-    // 1. 光学CRTオシロスコープ枠＆アーマー編組トリム
+    var hasArt = drawNodeBayArt(ctx, 'submarine_cable', ix, iy, iw, screenH, 6, 1.12, 0.5, 0.5, {
+      dimmed: !hasPower
+    });
+
     ctx.save();
     roundRectPath(ctx, ix, iy, iw, screenH, 6);
-    var scopeBg = ctx.createLinearGradient(ix, iy, ix, iy + screenH);
-    scopeBg.addColorStop(0, 'rgba(3, 18, 34, 0.94)');
-    scopeBg.addColorStop(1, 'rgba(1, 10, 22, 0.94)');
-    ctx.fillStyle = scopeBg;
-    ctx.fill();
+    if (!hasArt) {
+      // 他パーツのNano Banana重厚ガンメタル＆真鍮アートに調和する重装甲光学筐体
+      var frameBg = ctx.createLinearGradient(ix, iy, ix, iy + screenH);
+      frameBg.addColorStop(0, '#1f2e3f');
+      frameBg.addColorStop(0.5, '#101b29');
+      frameBg.addColorStop(1, '#08101a');
+      ctx.fillStyle = frameBg;
+      ctx.fill();
+    }
     ctx.clip();
 
-    // 上下の光ケーブル金属編組ジャケット帯
-    ctx.fillStyle = 'rgba(28, 72, 106, 0.52)';
-    ctx.fillRect(ix, iy, iw, 4);
-    ctx.fillRect(ix, iy + screenH - 4, iw, 4);
-    ctx.fillStyle = hasPower ? 'rgba(0, 240, 255, 0.25)' : 'rgba(92, 134, 166, 0.16)';
-    for (var bx = ix + 3; bx < ix + iw - 3; bx += 7) {
-      ctx.fillRect(bx, iy + 1, 3.5, 2);
-      ctx.fillRect(bx + 2, iy + screenH - 3, 3.5, 2);
-    }
+    if (!hasArt) {
+      // 重厚ガンメタル外枠＆真鍮クランプ＋内部光ファイバー窓
+      ctx.fillStyle = '#8b651f';
+      ctx.fillRect(ix + 1, iy + 2, 4, screenH - 4);
+      ctx.fillRect(ix + iw - 5, iy + 2, 4, screenH - 4);
+      ctx.fillStyle = 'rgba(255, 224, 146, 0.38)';
+      ctx.fillRect(ix + 1.5, iy + 4, 1.5, screenH - 8);
+      ctx.fillRect(ix + iw - 3.0, iy + 4, 1.5, screenH - 8);
 
-    // スコープ精密方眼グリッド
-    ctx.strokeStyle = 'rgba(0, 240, 255, 0.08)';
-    ctx.lineWidth = 0.8;
-    for (var gx = ix + iw * 0.25; gx < ix + iw; gx += iw * 0.25) {
-      ctx.beginPath();
-      ctx.moveTo(gx, iy + 4);
-      ctx.lineTo(gx, iy + screenH - 4);
+      roundRectPath(ctx, ix + 5, iy + 3, iw - 10, screenH - 6, 4);
+      var scopeBg = ctx.createLinearGradient(ix, iy, ix, iy + screenH);
+      scopeBg.addColorStop(0, 'rgba(3, 18, 34, 0.96)');
+      scopeBg.addColorStop(1, 'rgba(1, 10, 22, 0.96)');
+      ctx.fillStyle = scopeBg;
+      ctx.fill();
+      ctx.strokeStyle = hasPower ? 'rgba(216, 166, 72, 0.55)' : 'rgba(92, 134, 166, 0.35)';
+      ctx.lineWidth = 1.0;
       ctx.stroke();
+
+      // 上下の光ケーブル金属編組ジャケット帯
+      ctx.fillStyle = 'rgba(32, 80, 114, 0.52)';
+      ctx.fillRect(ix + 5, iy + 3, iw - 10, 3.5);
+      ctx.fillRect(ix + 5, iy + screenH - 6.5, iw - 10, 3.5);
+      ctx.fillStyle = hasPower ? 'rgba(0, 240, 255, 0.28)' : 'rgba(92, 134, 166, 0.16)';
+      for (var bx = ix + 7; bx < ix + iw - 7; bx += 7) {
+        ctx.fillRect(bx, iy + 3.8, 3.5, 1.8);
+        ctx.fillRect(bx + 2, iy + screenH - 5.6, 3.5, 1.8);
+      }
+
+      // スコープ精密方眼グリッド
+      ctx.strokeStyle = 'rgba(0, 240, 255, 0.09)';
+      ctx.lineWidth = 0.8;
+      for (var gx = ix + iw * 0.25; gx < ix + iw; gx += iw * 0.25) {
+        ctx.beginPath();
+        ctx.moveTo(gx, iy + 6);
+        ctx.lineTo(gx, iy + screenH - 6);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(ix + 6, midY);
+      ctx.lineTo(ix + iw - 6, midY);
+      ctx.stroke();
+
+      // 中央：ダイクロイック光集束プリズム
+      ctx.save();
+      ctx.translate(midX, midY);
+      ctx.rotate(hasPower ? time * 0.55 : 0.2);
+      ctx.fillStyle = hasPower ? 'rgba(0, 240, 255, 0.18)' : 'rgba(74, 107, 130, 0.1)';
+      ctx.strokeStyle = hasPower ? 'rgba(130, 248, 255, 0.65)' : 'rgba(92, 134, 166, 0.35)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(0, -8.5);
+      ctx.lineTo(8.5, 0);
+      ctx.lineTo(0, 8.5);
+      ctx.lineTo(-8.5, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // 左右真鍮光ファイバコリメータ結合口
+      ctx.fillStyle = '#b48228';
+      ctx.fillRect(ix + 5, midY - 5, 4, 10);
+      ctx.fillRect(ix + iw - 9, midY - 5, 4, 10);
+      ctx.fillStyle = hasPower ? '#8efcff' : '#4a6b82';
+      ctx.fillRect(ix + 8.5, midY - 3, 2, 6);
+      ctx.fillRect(ix + iw - 10.5, midY - 3, 2, 6);
     }
-    ctx.beginPath();
-    ctx.moveTo(ix + 4, midY);
-    ctx.lineTo(ix + iw - 4, midY);
-    ctx.stroke();
 
-    // 中央：ダイクロイック光集束プリズム
-    ctx.save();
-    ctx.translate(midX, midY);
-    ctx.rotate(hasPower ? time * 0.55 : 0.2);
-    ctx.fillStyle = hasPower ? 'rgba(0, 240, 255, 0.14)' : 'rgba(74, 107, 130, 0.1)';
-    ctx.strokeStyle = hasPower ? 'rgba(130, 248, 255, 0.55)' : 'rgba(92, 134, 166, 0.35)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, -8);
-    ctx.lineTo(8, 0);
-    ctx.lineTo(0, 8);
-    ctx.lineTo(-8, 0);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-
-    // 左右真鍮光ファイバコリメータ結合口
-    ctx.fillStyle = '#9a7124';
-    ctx.fillRect(ix + 1, midY - 5, 4, 10);
-    ctx.fillRect(ix + iw - 5, midY - 5, 4, 10);
-    ctx.fillStyle = hasPower ? '#8efcff' : '#4a6b82';
-    ctx.fillRect(ix + 4.5, midY - 3, 2, 6);
-    ctx.fillRect(ix + iw - 6.5, midY - 3, 2, 6);
-
-    // 2. 二重光スペクトル波形＋波形上を走る光パルス粒
+    // 2. 二重光スペクトル波形＋波形上を走る光パルス粒（アート・フォールバック共通のライブVFX）
     var steps = 30;
-    var amp = hasPower ? (screenH * 0.26) : 1.5;
+    var amp = hasPower ? (screenH * 0.24) : 1.5;
 
-    // 背面サブ高調波トレース
-    ctx.strokeStyle = hasPower ? 'rgba(61, 245, 180, 0.28)' : 'rgba(74, 107, 130, 0.2)';
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = hasPower ? 'rgba(61, 245, 180, 0.34)' : 'rgba(74, 107, 130, 0.22)';
+    ctx.lineWidth = 1.25;
     ctx.beginPath();
     for (var s0 = 0; s0 <= steps; s0 += 1) {
       var u0 = s0 / steps;
-      var wx0 = ix + 6 + (iw - 12) * u0;
+      var wx0 = ix + 9 + (iw - 18) * u0;
       var wv0 = hasPower ? Math.cos(time * 6.5 - u0 * 9) * 0.55 : 0;
       var wy0 = midY + wv0 * amp;
       if (s0 === 0) ctx.moveTo(wx0, wy0);
@@ -6676,9 +6987,8 @@
     }
     ctx.stroke();
 
-    // 主オシロスコープ波形
     ctx.strokeStyle = hasPower ? '#00f0ff' : '#4a6b82';
-    ctx.lineWidth = hasPower ? 2.0 : 1.2;
+    ctx.lineWidth = hasPower ? 2.1 : 1.2;
     if (hasPower) {
       ctx.shadowColor = '#00f0ff';
       ctx.shadowBlur = 9;
@@ -6686,7 +6996,7 @@
     ctx.beginPath();
     for (var s = 0; s <= steps; s += 1) {
       var u = s / steps;
-      var wx = ix + 6 + (iw - 12) * u;
+      var wx = ix + 9 + (iw - 18) * u;
       var wave = hasPower
         ? (Math.sin(time * 8.5 + u * 12) * 0.65 + Math.sin(time * 16 - u * 21) * 0.35)
         : 0;
@@ -6697,11 +7007,10 @@
     ctx.stroke();
     ctx.shadowBlur = 0;
 
-    // 光パケット粒トレース（稼働時のみ左→右へ滑走）
     if (hasPower) {
       for (var pkt = 0; pkt < 3; pkt += 1) {
         var pu = (time * 0.72 + pkt * 0.333) % 1;
-        var px = ix + 6 + (iw - 12) * pu;
+        var px = ix + 9 + (iw - 18) * pu;
         var pw = Math.sin(time * 8.5 + pu * 12) * 0.65 + Math.sin(time * 16 - pu * 21) * 0.35;
         var py = midY + pw * amp;
         ctx.fillStyle = '#ffffff';
@@ -6715,10 +7024,9 @@
     }
     ctx.restore();
 
-    // 枠線
     roundRectPath(ctx, ix, iy, iw, screenH, 6);
-    ctx.strokeStyle = hasPower ? 'rgba(0, 240, 255, 0.52)' : 'rgba(92, 134, 166, 0.35)';
-    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = hasPower ? 'rgba(0, 240, 255, 0.56)' : 'rgba(92, 134, 166, 0.38)';
+    ctx.lineWidth = 1.15;
     ctx.stroke();
 
     // 下部ステータス＆電力バッファ表示
@@ -6751,12 +7059,304 @@
       ? '物理濾過'
       : (isPrecision ? '精度 ' + precision + '%' : (isSpeed ? '速度 ' + precision + '%' : '均衡 ' + precision + '%'));
 
-    // 上段：モードピル＆熱/ブースト数値
-    var badgeW = Math.min(iw * 0.56, 92);
-    roundRectPath(ctx, ix + 2, iy, badgeW, 17, 4);
-    ctx.fillStyle = hexToRgba(modeColor, 0.18);
+    var isWorking =
+      node.status === 'running' ||
+      node.status === 'boosted' ||
+      node.status === 'warning' ||
+      node.status === 'overheat';
+    var isDimmed = !isWorking && (node.isPowerStarved || node.status === 'no_power' || node.status === 'no_input' || node.status === 'idle');
+
+    // 背景：Nano Banana チタン＆真鍮装甲×中央量子ジャイロアート
+    var hasArt = drawNodeBayArt(ctx, 'generic_module', ix, iy, iw, ih, 6, 1.08, 0.5, 0.5, {
+      dimmed: isDimmed
+    });
+
+    var bayTop = iy + 21;
+    var bayH = ih - 36;
+    var cx = hasArt ? (ix + iw * 0.5) : (ix + iw * 0.5 - 3);
+    var cy = hasArt ? (iy + ih * 0.49) : (bayTop + bayH * 0.5);
+    var coreR = hasArt ? Math.min(24, bayH * 0.41) : Math.min(19, bayH * 0.36);
+
+    var spinSpeed = isWorking ? (node.isOverheated ? 1.4 : (node.isCoolBoosted ? 4.8 : (isSpeed ? 4.2 : 2.5))) : 0.35;
+    var spinAngle = time * spinSpeed;
+
+    if (hasArt) {
+      // アート主役の中央量子ジャイロを覆い隠さず、生きたオーラ・状態VFXのみを重ねる
+      ctx.save();
+      roundRectPath(ctx, ix, iy, iw, ih, 6);
+      ctx.clip();
+
+      if (isFilter) {
+        // 物理濾過モード：シアン〜エメラルド濾過オーラ＆遠心濾過リング
+        var filterWash = ctx.createRadialGradient(cx, cy, 4, cx, cy, coreR + 12);
+        filterWash.addColorStop(0, 'rgba(61, 245, 180, 0.14)');
+        filterWash.addColorStop(0.7, 'rgba(56, 214, 255, 0.22)');
+        filterWash.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = filterWash;
+        ctx.beginPath();
+        ctx.arc(cx, cy, coreR + 12, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (node.isOverheated) {
+        var ohWash = 0.22 + 0.14 * Math.sin(time * 9.5);
+        ctx.fillStyle = 'rgba(255, 42, 72, ' + ohWash.toFixed(2) + ')';
+        ctx.fillRect(ix, iy, iw, ih);
+      } else if (node.isWasteBlocked || node.status === 'waste_blocked') {
+        var wbWash = 0.14 + 0.10 * Math.sin(time * 8.2);
+        ctx.fillStyle = 'rgba(255, 114, 46, ' + wbWash.toFixed(2) + ')';
+        ctx.fillRect(ix, iy, iw, ih);
+      }
+
+      ctx.save();
+      ctx.translate(cx, cy);
+
+      if (node.isCoolBoosted) {
+        ctx.strokeStyle = 'rgba(146, 254, 255, 0.92)';
+        ctx.lineWidth = 1.9;
+        ctx.shadowColor = '#7afcff';
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        for (var hxA = 0; hxA < 6; hxA += 1) {
+          var angA = (hxA * Math.PI) / 3 - time * 0.85;
+          var pxA = Math.cos(angA) * (coreR + 5.5);
+          var pyA = Math.sin(angA) * (coreR + 5.5);
+          if (hxA === 0) ctx.moveTo(pxA, pyA);
+          else ctx.lineTo(pxA, pyA);
+        }
+        ctx.closePath();
+        ctx.stroke();
+
+        ctx.fillStyle = '#e0ffff';
+        for (var hxdA = 0; hxdA < 6; hxdA += 1) {
+          var angdA = (hxdA * Math.PI) / 3 - time * 0.85;
+          ctx.beginPath();
+          ctx.arc(Math.cos(angdA) * (coreR + 5.5), Math.sin(angdA) * (coreR + 5.5), 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.shadowBlur = 0;
+      }
+
+      if (isWorking) {
+        ctx.globalCompositeOperation = 'lighter';
+        var pulseHalo = ctx.createRadialGradient(0, 0, 2, 0, 0, coreR * 0.85);
+        pulseHalo.addColorStop(0, hexToRgba(node.isOverheated ? '#ff3b5c' : (node.isCoolBoosted ? '#7afcff' : modeColor), 0.28));
+        pulseHalo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = pulseHalo;
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      // 回転リング（アートの円形窓リムに重ねて稼働感を表現）
+      ctx.save();
+      ctx.rotate(spinAngle);
+      ctx.strokeStyle = node.isOverheated
+        ? 'rgba(255, 72, 96, 0.88)'
+        : (isFilter ? 'rgba(84, 248, 224, 0.82)' : hexToRgba(modeColor, isWorking ? 0.78 : 0.32));
+      ctx.lineWidth = 1.9;
+      ctx.setLineDash([8, 5]);
+      ctx.beginPath();
+      ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      if (isFilter && isWorking) {
+        ctx.fillStyle = 'rgba(186, 252, 255, 0.82)';
+        for (var mba = 0; mba < 5; mba += 1) {
+          var maa = time * 3.4 + (mba * Math.PI * 2) / 5;
+          var mra = coreR * 0.76;
+          ctx.beginPath();
+          ctx.arc(Math.cos(maa) * mra, Math.sin(maa) * mra, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (isWorking && node.effectiveInterval > 0) {
+        var procFracA = clamp(node.processTimer / node.effectiveInterval, 0, 1);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR + 2.8, -Math.PI * 0.5, -Math.PI * 0.5 + procFracA * Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // 外枠状態ボーダー
+      ctx.strokeStyle = node.isOverheated
+        ? '#ff3b5c'
+        : ((node.isWasteBlocked || node.status === 'waste_blocked')
+          ? '#ff7634'
+          : (node.isCoolBoosted ? 'rgba(122, 252, 255, 0.75)' : 'rgba(92, 180, 224, 0.35)'));
+      ctx.lineWidth = (node.isOverheated || node.isWasteBlocked) ? 1.8 : 1.0;
+      roundRectPath(ctx, ix + 0.5, iy + 0.5, iw - 1, ih - 1, 6);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      // フォールバック：チャンバー基板バックプレーン＆PCBパターン配線＋銅ヒートパイプ
+      ctx.save();
+      ctx.fillStyle = 'rgba(3, 13, 26, 0.72)';
+      ctx.strokeStyle = node.isOverheated ? 'rgba(255, 59, 92, 0.42)' : 'rgba(0, 210, 240, 0.22)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.arc(cx, cy, coreR + 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = hexToRgba(modeColor, 0.25);
+      ctx.lineWidth = 1;
+      var traceDirs = [-1, 1];
+      for (var td = 0; td < traceDirs.length; td += 1) {
+        var sx = traceDirs[td];
+        ctx.beginPath();
+        ctx.moveTo(cx + sx * (coreR + 5), cy - 8);
+        ctx.lineTo(cx + sx * (coreR + 12), cy - 12);
+        ctx.moveTo(cx + sx * (coreR + 5), cy + 8);
+        ctx.lineTo(cx + sx * (coreR + 12), cy + 12);
+        ctx.stroke();
+        ctx.fillStyle = '#d8a648';
+        ctx.beginPath();
+        ctx.arc(cx + sx * (coreR + 12), cy - 12, 1.3, 0, Math.PI * 2);
+        ctx.arc(cx + sx * (coreR + 12), cy + 12, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (node.isOverheated) {
+        var heatGlow = 0.55 + 0.45 * Math.sin(time * 11);
+        ctx.strokeStyle = 'rgba(255, 72, 92, ' + heatGlow.toFixed(2) + ')';
+        ctx.lineWidth = 2.0;
+        for (var hf = -2; hf <= 2; hf += 1) {
+          var hfy = cy + hf * 6;
+          ctx.beginPath();
+          ctx.moveTo(cx - coreR - 8, hfy);
+          ctx.lineTo(cx - coreR - 3, hfy);
+          ctx.moveTo(cx + coreR + 3, hfy);
+          ctx.lineTo(cx + coreR + 8, hfy);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      // フォールバック用中央回転リアクター
+      ctx.save();
+      ctx.translate(cx, cy);
+
+      if (node.isCoolBoosted) {
+        ctx.strokeStyle = 'rgba(146, 254, 255, 0.9)';
+        ctx.lineWidth = 1.8;
+        ctx.shadowColor = '#7afcff';
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        for (var hx = 0; hx < 6; hx += 1) {
+          var ang = (hx * Math.PI) / 3 - time * 0.8;
+          var px = Math.cos(ang) * (coreR + 5.8);
+          var py = Math.sin(ang) * (coreR + 5.8);
+          if (hx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.stroke();
+
+        ctx.fillStyle = '#e0ffff';
+        for (var hxd = 0; hxd < 6; hxd += 1) {
+          var angd = (hxd * Math.PI) / 3 - time * 0.8;
+          ctx.beginPath();
+          ctx.arc(Math.cos(angd) * (coreR + 5.8), Math.sin(angd) * (coreR + 5.8), 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.shadowBlur = 0;
+      }
+
+      ctx.strokeStyle = 'rgba(216, 166, 72, 0.36)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(0, 0, coreR + 2.5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.rotate(spinAngle);
+      ctx.strokeStyle = node.isOverheated ? '#ff3b5c' : modeColor;
+      ctx.lineWidth = 2.4;
+      ctx.shadowColor = node.isOverheated ? '#ff3b5c' : modeColor;
+      ctx.shadowBlur = isWorking ? 10 : 3;
+      ctx.setLineDash([8, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      if (isFilter) {
+        ctx.save();
+        ctx.rotate(-spinAngle * 0.85);
+        ctx.strokeStyle = '#9efcff';
+        ctx.lineWidth = 1.4;
+        for (var fb = 0; fb < 6; fb += 1) {
+          ctx.rotate(Math.PI / 3);
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.quadraticCurveTo(coreR * 0.42, -3.6, coreR * 0.72, 0);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        if (isWorking) {
+          ctx.fillStyle = 'rgba(186, 252, 255, 0.72)';
+          for (var mb = 0; mb < 4; mb += 1) {
+            var ma = time * 3.4 + (mb * Math.PI) * 0.5;
+            var mr = coreR * 0.54;
+            ctx.beginPath();
+            ctx.arc(Math.cos(ma) * mr, Math.sin(ma) * mr, 1.35, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      } else {
+        ctx.save();
+        ctx.rotate(-spinAngle * 1.2);
+        var innerR = coreR * 0.62;
+        ctx.strokeStyle = isPrecision ? '#ffd84d' : '#8efcff';
+        ctx.lineWidth = 1.35;
+        ctx.strokeRect(-innerR * 0.65, -innerR * 0.65, innerR * 1.3, innerR * 1.3);
+
+        ctx.rotate(Math.PI * 0.25 + spinAngle * 2.1);
+        ctx.strokeStyle = modeColor;
+        ctx.lineWidth = 1.1;
+        ctx.strokeRect(-innerR * 0.5, -innerR * 0.5, innerR, innerR);
+        ctx.restore();
+      }
+
+      var coreGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, coreR * 0.46);
+      coreGrad.addColorStop(0, '#ffffff');
+      coreGrad.addColorStop(0.5, node.isOverheated ? '#ff3b5c' : (node.isCoolBoosted ? '#7afcff' : modeColor));
+      coreGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = coreGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, coreR * 0.46, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (isWorking && node.effectiveInterval > 0) {
+        var procFrac = clamp(node.processTimer / node.effectiveInterval, 0, 1);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR + 3.2, -Math.PI * 0.5, -Math.PI * 0.5 + procFrac * Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 上段左上：コンパクトな半透明ダークプレート上のモードピル
+    var badgeW = Math.min(iw * 0.54, 90);
+    roundRectPath(ctx, ix + 2, iy + 1, badgeW, 17, 4);
+    ctx.fillStyle = hasArt ? 'rgba(3, 12, 24, 0.86)' : hexToRgba(modeColor, 0.18);
     ctx.fill();
-    ctx.strokeStyle = hexToRgba(modeColor, 0.85);
+    if (hasArt) {
+      ctx.fillStyle = hexToRgba(modeColor, 0.20);
+      ctx.fill();
+    }
+    ctx.strokeStyle = hexToRgba(modeColor, 0.88);
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -6764,72 +7364,35 @@
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(modeText, ix + 2 + badgeW * 0.5, iy + 8.8, badgeW - 8);
+    ctx.fillText(modeText, ix + 2 + badgeW * 0.5, iy + 9.5, badgeW - 8);
 
-    // 温度バッジ（右上・左右余白4px確保）
+    // 上段右上：温度バッジ（半透明ダークプレート付き）
     var tempInt = Math.round(node.heat);
     var tempColor = node.isOverheated
       ? '#ff5978'
       : (node.heat >= CONFIG.HEAT_WARN_TEMP ? '#ffae42' : (node.isCoolBoosted ? '#7afcff' : '#a8e6ff'));
-    ctx.font = '800 11px ' + CONFIG.MONO_FONT_FAMILY;
+    if (hasArt) {
+      roundRectPath(ctx, ix + iw - 45, iy + 1, 43, 17, 4);
+      ctx.fillStyle = 'rgba(3, 12, 24, 0.84)';
+      ctx.fill();
+      ctx.strokeStyle = hexToRgba(tempColor, 0.48);
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+    }
+    ctx.font = '800 10.5px ' + CONFIG.MONO_FONT_FAMILY;
     ctx.fillStyle = tempColor;
     ctx.textAlign = 'right';
-    ctx.fillText(tempInt + '℃', ix + iw - 4, iy + 8.8, 48);
+    ctx.fillText(tempInt + '℃', ix + iw - 5, iy + 9.5, 44);
 
-    // 中央：回転コア / 濾過膜チャンバー
-    var bayTop = iy + 21;
-    var bayH = ih - 36;
-    var cx = ix + iw * 0.5 - 3;
-    var cy = bayTop + bayH * 0.5;
-    var coreR = Math.min(19, bayH * 0.36);
-
-    // チャンバー基板バックプレーン＆PCBパターン配線＋銅ヒートパイプ
-    ctx.save();
-    ctx.fillStyle = 'rgba(3, 13, 26, 0.72)';
-    ctx.strokeStyle = node.isOverheated ? 'rgba(255, 59, 92, 0.42)' : 'rgba(0, 210, 240, 0.22)';
-    ctx.lineWidth = 0.9;
-    ctx.beginPath();
-    ctx.arc(cx, cy, coreR + 6.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // 回路配線トレースと金ランドビア（左右文字領域には入らない範囲）
-    ctx.strokeStyle = hexToRgba(modeColor, 0.25);
-    ctx.lineWidth = 1;
-    var traceDirs = [-1, 1];
-    for (var td = 0; td < traceDirs.length; td += 1) {
-      var sx = traceDirs[td];
-      ctx.beginPath();
-      ctx.moveTo(cx + sx * (coreR + 5), cy - 8);
-      ctx.lineTo(cx + sx * (coreR + 12), cy - 12);
-      ctx.moveTo(cx + sx * (coreR + 5), cy + 8);
-      ctx.lineTo(cx + sx * (coreR + 12), cy + 12);
-      ctx.stroke();
-      ctx.fillStyle = '#d8a648';
-      ctx.beginPath();
-      ctx.arc(cx + sx * (coreR + 12), cy - 12, 1.3, 0, Math.PI * 2);
-      ctx.arc(cx + sx * (coreR + 12), cy + 12, 1.3, 0, Math.PI * 2);
+    // 左端：コンパクト半透明ダークプレート上の電力・原料・冷却3連バー
+    if (hasArt) {
+      roundRectPath(ctx, ix + 1, bayTop + 1, 41, 56, 4);
+      ctx.fillStyle = 'rgba(3, 12, 24, 0.80)';
       ctx.fill();
+      ctx.strokeStyle = 'rgba(84, 178, 224, 0.28)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
     }
-
-    // 過熱時赤熱ヒートシンクフィン
-    if (node.isOverheated) {
-      var heatGlow = 0.55 + 0.45 * Math.sin(time * 11);
-      ctx.strokeStyle = 'rgba(255, 72, 92, ' + heatGlow.toFixed(2) + ')';
-      ctx.lineWidth = 2.0;
-      for (var hf = -2; hf <= 2; hf += 1) {
-        var hfy = cy + hf * 6;
-        ctx.beginPath();
-        ctx.moveTo(cx - coreR - 8, hfy);
-        ctx.lineTo(cx - coreR - 3, hfy);
-        ctx.moveTo(cx + coreR + 3, hfy);
-        ctx.lineTo(cx + coreR + 8, hfy);
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-
-    // 左側：電力・原料・冷却 ミニインジケータバー
     var bufItems = [
       { label: '電', val: node.powerBuffer, max: 6, color: '#ffd84d' },
       { label: '原', val: node.inputBuffer, max: 8, color: isFilter ? '#38d6ff' : '#00f0ff' },
@@ -6837,17 +7400,18 @@
     ];
     for (var bi = 0; bi < bufItems.length; bi += 1) {
       var bf = bufItems[bi];
-      var bx = ix + 2;
+      var bx = ix + 3;
       var by = bayTop + 5 + bi * 18;
       ctx.font = '700 8.5px ' + CONFIG.FONT_FAMILY;
-      ctx.fillStyle = '#9ec6df';
+      ctx.fillStyle = '#b4daef';
       ctx.textAlign = 'left';
       ctx.fillText(bf.label, bx, by + 4);
 
-      ctx.fillStyle = 'rgba(2, 10, 22, 0.9)';
-      roundRectPath(ctx, bx + 13, by, 25, 7, 2);
+      var trackW = hasArt ? 21 : 25;
+      ctx.fillStyle = 'rgba(2, 10, 22, 0.92)';
+      roundRectPath(ctx, bx + 13, by, trackW, 7, 2);
       ctx.fill();
-      var fillW = clamp(bf.val / bf.max, 0, 1) * 25;
+      var fillW = clamp(bf.val / bf.max, 0, 1) * trackW;
       if (fillW > 0.5) {
         ctx.fillStyle = bf.color;
         roundRectPath(ctx, bx + 13, by, fillW, 7, 2);
@@ -6855,148 +7419,52 @@
       }
     }
 
-    // 中央回転リアクター
-    var isWorking = node.status === 'running' || node.status === 'boosted' || node.status === 'warning' || node.status === 'overheat';
-    var spinSpeed = isWorking ? (node.isOverheated ? 1.4 : (node.isCoolBoosted ? 4.8 : (isSpeed ? 4.2 : 2.5))) : 0.35;
-    var spinAngle = time * spinSpeed;
-
-    ctx.save();
-    ctx.translate(cx, cy);
-
-    // 120%冷却ブースト結晶オーラリング＋六角氷晶ファセット
-    if (node.isCoolBoosted) {
-      ctx.strokeStyle = 'rgba(146, 254, 255, 0.9)';
-      ctx.lineWidth = 1.8;
-      ctx.shadowColor = '#7afcff';
-      ctx.shadowBlur = 12;
-      ctx.beginPath();
-      for (var hx = 0; hx < 6; hx += 1) {
-        var ang = (hx * Math.PI) / 3 - time * 0.8;
-        var px = Math.cos(ang) * (coreR + 5.8);
-        var py = Math.sin(ang) * (coreR + 5.8);
-        if (hx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.stroke();
-
-      ctx.fillStyle = '#e0ffff';
-      for (var hxd = 0; hxd < 6; hxd += 1) {
-        var angd = (hxd * Math.PI) / 3 - time * 0.8;
-        ctx.beginPath();
-        ctx.arc(Math.cos(angd) * (coreR + 5.8), Math.sin(angd) * (coreR + 5.8), 1.4, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.shadowBlur = 0;
-    }
-
-    // 外輪ステーターリング＋回転リング
-    ctx.strokeStyle = 'rgba(216, 166, 72, 0.36)';
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.arc(0, 0, coreR + 2.5, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.save();
-    ctx.rotate(spinAngle);
-    ctx.strokeStyle = node.isOverheated ? '#ff3b5c' : modeColor;
-    ctx.lineWidth = 2.4;
-    ctx.shadowColor = node.isOverheated ? '#ff3b5c' : modeColor;
-    ctx.shadowBlur = isWorking ? 10 : 3;
-    ctx.setLineDash([8, 4]);
-    ctx.beginPath();
-    ctx.arc(0, 0, coreR, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-
-    // 内輪（遠心濾過膜ローター or 量子演算ジャイロ）
-    if (isFilter) {
-      ctx.save();
-      ctx.rotate(-spinAngle * 0.85);
-      ctx.strokeStyle = '#9efcff';
-      ctx.lineWidth = 1.4;
-      for (var fb = 0; fb < 6; fb += 1) {
-        ctx.rotate(Math.PI / 3);
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.quadraticCurveTo(coreR * 0.42, -3.6, coreR * 0.72, 0);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      if (isWorking) {
-        ctx.fillStyle = 'rgba(186, 252, 255, 0.72)';
-        for (var mb = 0; mb < 4; mb += 1) {
-          var ma = time * 3.4 + (mb * Math.PI) * 0.5;
-          var mr = coreR * 0.54;
-          ctx.beginPath();
-          ctx.arc(Math.cos(ma) * mr, Math.sin(ma) * mr, 1.35, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    } else {
-      ctx.save();
-      ctx.rotate(-spinAngle * 1.2);
-      var innerR = coreR * 0.62;
-      ctx.strokeStyle = isPrecision ? '#ffd84d' : '#8efcff';
-      ctx.lineWidth = 1.35;
-      ctx.strokeRect(-innerR * 0.65, -innerR * 0.65, innerR * 1.3, innerR * 1.3);
-
-      ctx.rotate(Math.PI * 0.25 + spinAngle * 2.1);
-      ctx.strokeStyle = modeColor;
-      ctx.lineWidth = 1.1;
-      ctx.strokeRect(-innerR * 0.5, -innerR * 0.5, innerR, innerR);
-      ctx.restore();
-    }
-
-    // 中心発光核
-    var coreGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, coreR * 0.46);
-    coreGrad.addColorStop(0, '#ffffff');
-    coreGrad.addColorStop(0.5, node.isOverheated ? '#ff3b5c' : (node.isCoolBoosted ? '#7afcff' : modeColor));
-    coreGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = coreGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, coreR * 0.46, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 進行アーク（処理サイクル進捗）
-    if (isWorking && node.effectiveInterval > 0) {
-      var procFrac = clamp(node.processTimer / node.effectiveInterval, 0, 1);
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(0, 0, coreR + 3.2, -Math.PI * 0.5, -Math.PI * 0.5 + procFrac * Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // 右側ステータス強調テキスト（排熱詰まり or 120%冷却 or 80℃超過熱、左右余白4px・maxWidth付き）
-    if (node.isWasteBlocked) {
-      ctx.font = '800 9px ' + CONFIG.FONT_FAMILY;
-      ctx.fillStyle = '#ff9c70';
-      ctx.textAlign = 'right';
-      ctx.fillText('排熱詰まり', ix + iw - 4, cy - 6, 54);
+    // 右側ステータス＆効率％表示（半透明ダークプレートで可読性確保）
+    var rightStatText = '';
+    var rightStatColor = '#e6a8ff';
+    var rightStatFont = '700 9.5px ' + CONFIG.MONO_FONT_FAMILY;
+    var rightStatMaxW = 48;
+    if (node.isWasteBlocked || node.status === 'waste_blocked') {
+      rightStatText = '排熱詰まり';
+      rightStatColor = '#ff9c70';
+      rightStatFont = '800 9px ' + CONFIG.FONT_FAMILY;
+      rightStatMaxW = 50;
     } else if (node.isOverheated) {
-      ctx.font = '800 9px ' + CONFIG.FONT_FAMILY;
-      ctx.fillStyle = '#ff7e96';
-      ctx.textAlign = 'right';
-      ctx.fillText('過熱50%', ix + iw - 4, cy - 6, 48);
+      rightStatText = '過熱50%';
+      rightStatColor = '#ff7e96';
+      rightStatFont = '800 9px ' + CONFIG.FONT_FAMILY;
     } else if (node.isCoolBoosted) {
-      ctx.font = '800 9px ' + CONFIG.MONO_FONT_FAMILY;
-      ctx.fillStyle = '#9efeff';
-      ctx.textAlign = 'right';
-      ctx.fillText('COOL 120%', ix + iw - 4, cy - 6, 52);
+      rightStatText = 'COOL 120%';
+      rightStatColor = '#9efeff';
+      rightStatFont = '800 8.5px ' + CONFIG.MONO_FONT_FAMILY;
+      rightStatMaxW = 50;
     } else if (prof) {
-      ctx.font = '700 9.5px ' + CONFIG.MONO_FONT_FAMILY;
-      ctx.fillStyle = isPrecision ? '#ffd84d' : '#e6a8ff';
-      ctx.textAlign = 'right';
-      ctx.fillText(prof.valueMultiplier.toFixed(1) + 'x', ix + iw - 4, cy - 6, 48);
+      rightStatText = prof.valueMultiplier.toFixed(1) + 'x';
+      rightStatColor = isPrecision ? '#ffd84d' : '#e6a8ff';
     }
 
-    // 効率％サブ表示
+    if (hasArt) {
+      roundRectPath(ctx, ix + iw - 54, cy - 16, 53, 32, 4);
+      ctx.fillStyle = (node.isWasteBlocked || node.isOverheated)
+        ? 'rgba(28, 10, 14, 0.88)'
+        : 'rgba(3, 12, 24, 0.82)';
+      ctx.fill();
+      ctx.strokeStyle = (node.isWasteBlocked || node.isOverheated)
+        ? hexToRgba(rightStatColor, 0.65)
+        : 'rgba(84, 178, 224, 0.28)';
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+    }
+
+    if (rightStatText) {
+      ctx.font = rightStatFont;
+      ctx.fillStyle = rightStatColor;
+      ctx.textAlign = 'right';
+      ctx.fillText(rightStatText, ix + iw - 4, cy - 6, rightStatMaxW);
+    }
+
     ctx.font = '700 9.5px ' + CONFIG.MONO_FONT_FAMILY;
-    ctx.fillStyle = node.efficiency > 1.01 ? '#ffd84d' : (node.efficiency < 0.99 ? '#ff7e96' : '#8ab4cc');
+    ctx.fillStyle = node.efficiency > 1.01 ? '#ffd84d' : (node.efficiency < 0.99 ? '#ff7e96' : '#a6cee6');
     ctx.textAlign = 'right';
     ctx.fillText(Math.round(node.efficiency * 100) + '%', ix + iw - 4, cy + 8, 48);
 
@@ -7008,7 +7476,7 @@
     roundRectPath(ctx, barX, barY, barW, barH, 4);
     ctx.fillStyle = 'rgba(2, 9, 20, 0.95)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(120, 178, 214, 0.35)';
+    ctx.strokeStyle = 'rgba(120, 178, 214, 0.42)';
     ctx.lineWidth = 0.9;
     ctx.stroke();
 
@@ -7023,7 +7491,6 @@
     roundRectPath(ctx, barX + 1, barY + 1, Math.max(2, barFillW - 2), barH - 2, 3);
     ctx.fill();
 
-    // ゲージ目盛ノッチ＆80℃警告閾値マーカー
     ctx.fillStyle = 'rgba(6, 18, 32, 0.42)';
     for (var q = 1; q <= 3; q += 1) {
       ctx.fillRect(barX + barW * (q * 0.25), barY + 1, 1, barH - 2);
@@ -7036,6 +7503,11 @@
   function drawSurfaceUplinkInternals(ctx, node, ix, iy, iw, ih, time) {
     var hasHighPurity = state.simTime - (node.recentHighPurityTime || -999) < 2.2;
     var isBottleneck = node.bottleneckRatio > 0.35;
+    var isSending =
+      node.beamTimer > 0 ||
+      (node.queueItems && node.queueItems.length > 0) ||
+      node.status === 'running' ||
+      node.status === 'bottleneck';
     var bayH = ih - 18;
     var dishX = ix + iw * 0.56;
     var dishY = iy + bayH * 0.58;
@@ -7061,7 +7533,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // 中心レーザー軸＆上昇光粒
       ctx.strokeStyle = hexToRgba('#ffffff', beamAlpha * 0.88);
       ctx.lineWidth = 2.0;
       ctx.beginPath();
@@ -7081,91 +7552,137 @@
       ctx.restore();
     }
 
-    // 2. 右側ベイ背景の計器グリッド＋台座＆3層ジンバルパラボラ
-    ctx.save();
-    roundRectPath(ctx, ix + 22, iy + 1, iw - 24, bayH - 2, 5);
-    ctx.fillStyle = 'rgba(2, 12, 22, 0.68)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(61, 245, 180, 0.2)';
-    ctx.lineWidth = 0.8;
-    ctx.stroke();
+    var hasArt = drawNodeBayArt(ctx, 'surface_uplink', ix, iy, iw, bayH, 6, 1.24, 0.5, 0.44, {
+      dimmed: !isSending
+    });
 
-    // ジンバル土台＆ツイン油圧支柱
-    ctx.fillStyle = '#6f511c';
-    ctx.fillRect(dishX - 13, dishY + 12, 26, 4);
-    ctx.strokeStyle = '#d8a648';
-    ctx.lineWidth = 2.0;
-    ctx.beginPath();
-    ctx.moveTo(dishX - 10, dishY + 12);
-    ctx.lineTo(dishX - 3, dishY + 2);
-    ctx.moveTo(dishX + 10, dishY + 12);
-    ctx.lineTo(dishX + 3, dishY + 2);
-    ctx.moveTo(dishX, dishY + 12);
-    ctx.lineTo(dishX, dishY + 1);
-    ctx.stroke();
+    if (hasArt) {
+      // アート中央のエメラルド光学パラボラ上へエミッタ閃光＆送信リップルを重ねる
+      var artDishX = ix + iw * 0.50;
+      var artDishY = iy + bayH * 0.49;
 
-    // 外側パラボラ反射皿＋内側構造リブ
-    var tilt = Math.sin(time * 1.1) * 0.06;
-    ctx.save();
-    ctx.translate(dishX, dishY - 11);
-    ctx.rotate(tilt);
+      ctx.save();
+      roundRectPath(ctx, ix, iy, iw, bayH, 6);
+      ctx.clip();
 
-    ctx.strokeStyle = dishCol;
-    ctx.lineWidth = 3.0;
-    ctx.shadowColor = hasHighPurity ? '#ffd84d' : '#2ef2a4';
-    ctx.shadowBlur = 9;
-    ctx.beginPath();
-    ctx.arc(0, 0, 17, Math.PI * 0.2, Math.PI * 0.8);
-    ctx.stroke();
-    ctx.shadowBlur = 0;
-
-    ctx.strokeStyle = 'rgba(205, 255, 240, 0.45)';
-    ctx.lineWidth = 1.0;
-    ctx.beginPath();
-    ctx.arc(0, 0, 13.5, Math.PI * 0.24, Math.PI * 0.76);
-    ctx.stroke();
-
-    // 3脚焦点トラス＆光プリズムエミッタ
-    ctx.strokeStyle = '#8efcff';
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    ctx.moveTo(-10, 12);
-    ctx.lineTo(0, -2);
-    ctx.lineTo(10, 12);
-    ctx.moveTo(0, 16);
-    ctx.lineTo(0, -2);
-    ctx.stroke();
-
-    ctx.fillStyle = node.beamTimer > 0 ? '#ffffff' : '#00f0ff';
-    ctx.shadowColor = hasHighPurity ? '#ffd84d' : '#00f0ff';
-    ctx.shadowBlur = 11;
-    ctx.beginPath();
-    ctx.arc(0, -2, 3.0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-    ctx.restore();
-
-    // 多重送信マイクロ波リップル
-    if (node.beamTimer > 0 || node.queueItems.length > 0) {
-      for (var wv = 0; wv < 2; wv += 1) {
-        var wave = (time * 1.75 + wv * 0.5) % 1;
-        ctx.strokeStyle = hexToRgba(hasHighPurity ? '#ffd84d' : '#2ef2a4', (1 - wave) * 0.82);
-        ctx.lineWidth = 1.4;
+      if (isSending) {
+        ctx.globalCompositeOperation = 'lighter';
+        var emGlow = ctx.createRadialGradient(artDishX, artDishY, 1, artDishX, artDishY, 16);
+        emGlow.addColorStop(0, hexToRgba(hasHighPurity ? '#ffd84d' : '#6df7c4', node.beamTimer > 0 ? 0.68 : 0.34));
+        emGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = emGlow;
         ctx.beginPath();
-        ctx.arc(dishX, dishY - 13, 5 + wave * 16, Math.PI * 1.15, Math.PI * 1.85);
-        ctx.stroke();
+        ctx.arc(artDishX, artDishY, 16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      if (node.beamTimer > 0 || (node.queueItems && node.queueItems.length > 0)) {
+        for (var awv = 0; awv < 2; awv += 1) {
+          var awave = (time * 1.75 + awv * 0.5) % 1;
+          ctx.strokeStyle = hexToRgba(hasHighPurity ? '#ffd84d' : '#2ef2a4', (1 - awave) * 0.85);
+          ctx.lineWidth = 1.45;
+          ctx.beginPath();
+          ctx.arc(artDishX, artDishY - 2, 5 + awave * 17, Math.PI * 1.12, Math.PI * 1.88);
+          ctx.stroke();
+        }
+      }
+
+      if (isBottleneck) {
+        var bnPulse = 0.25 + 0.22 * Math.sin(time * 9.5);
+        ctx.strokeStyle = 'rgba(255, 59, 92, ' + bnPulse.toFixed(2) + ')';
+        ctx.lineWidth = 3.0;
+        ctx.strokeRect(ix + 1, iy + 1, iw - 2, bayH - 2);
+      }
+      ctx.restore();
+
+      roundRectPath(ctx, ix, iy, iw, bayH, 6);
+      ctx.strokeStyle = isBottleneck ? '#ff3b5c' : 'rgba(61, 245, 180, 0.52)';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    } else {
+      // フォールバック：プロシージャル3層ジンバルパラボラ
+      ctx.save();
+      roundRectPath(ctx, ix + 22, iy + 1, iw - 24, bayH - 2, 5);
+      ctx.fillStyle = 'rgba(2, 12, 22, 0.68)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(61, 245, 180, 0.2)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+
+      ctx.fillStyle = '#6f511c';
+      ctx.fillRect(dishX - 13, dishY + 12, 26, 4);
+      ctx.strokeStyle = '#d8a648';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(dishX - 10, dishY + 12);
+      ctx.lineTo(dishX - 3, dishY + 2);
+      ctx.moveTo(dishX + 10, dishY + 12);
+      ctx.lineTo(dishX + 3, dishY + 2);
+      ctx.moveTo(dishX, dishY + 12);
+      ctx.lineTo(dishX, dishY + 1);
+      ctx.stroke();
+
+      var tilt = Math.sin(time * 1.1) * 0.06;
+      ctx.save();
+      ctx.translate(dishX, dishY - 11);
+      ctx.rotate(tilt);
+
+      ctx.strokeStyle = dishCol;
+      ctx.lineWidth = 3.0;
+      ctx.shadowColor = hasHighPurity ? '#ffd84d' : '#2ef2a4';
+      ctx.shadowBlur = 9;
+      ctx.beginPath();
+      ctx.arc(0, 0, 17, Math.PI * 0.2, Math.PI * 0.8);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      ctx.strokeStyle = 'rgba(205, 255, 240, 0.45)';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.arc(0, 0, 13.5, Math.PI * 0.24, Math.PI * 0.76);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#8efcff';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(-10, 12);
+      ctx.lineTo(0, -2);
+      ctx.lineTo(10, 12);
+      ctx.moveTo(0, 16);
+      ctx.lineTo(0, -2);
+      ctx.stroke();
+
+      ctx.fillStyle = node.beamTimer > 0 ? '#ffffff' : '#00f0ff';
+      ctx.shadowColor = hasHighPurity ? '#ffd84d' : '#00f0ff';
+      ctx.shadowBlur = 11;
+      ctx.beginPath();
+      ctx.arc(0, -2, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.restore();
+
+      if (node.beamTimer > 0 || node.queueItems.length > 0) {
+        for (var wv = 0; wv < 2; wv += 1) {
+          var wave = (time * 1.75 + wv * 0.5) % 1;
+          ctx.strokeStyle = hexToRgba(hasHighPurity ? '#ffd84d' : '#2ef2a4', (1 - wave) * 0.82);
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(dishX, dishY - 13, 5 + wave * 16, Math.PI * 1.15, Math.PI * 1.85);
+          ctx.stroke();
+        }
       }
     }
 
-    // 3. 左側：10セグメント精密LED帯域キュー負荷ゲージ
+    // 3. 左側：10セグメント精密LED帯域キュー負荷ゲージ（ダークプレート上に常時鮮明表示）
     var gX = ix + 4;
     var gY = iy + 2;
-    var gW = 14;
+    var gW = 13;
     var gH = Math.max(20, bayH - 4);
     roundRectPath(ctx, gX, gY, gW, gH, 4);
-    ctx.fillStyle = 'rgba(2, 10, 22, 0.94)';
+    ctx.fillStyle = 'rgba(2, 10, 22, 0.92)';
     ctx.fill();
-    ctx.strokeStyle = isBottleneck ? '#ff3b5c' : 'rgba(46, 242, 164, 0.45)';
+    ctx.strokeStyle = isBottleneck ? '#ff3b5c' : 'rgba(46, 242, 164, 0.5)';
     ctx.lineWidth = 1.1;
     ctx.stroke();
 
@@ -7204,137 +7721,179 @@
   function drawDeepWaterIntakeInternals(ctx, node, ix, iy, iw, ih, time) {
     var running = node.status === 'running';
     var tkH = ih - 18;
-
-    // ガラス低温水タンク
-    ctx.save();
-    roundRectPath(ctx, ix, iy, iw, tkH, 6);
-    var tankBg = ctx.createLinearGradient(ix, iy, ix, iy + tkH);
-    tankBg.addColorStop(0, 'rgba(3, 15, 30, 0.94)');
-    tankBg.addColorStop(1, 'rgba(2, 10, 22, 0.94)');
-    ctx.fillStyle = tankBg;
-    ctx.fill();
-    ctx.clip();
-
-    // 上部ステンレス取水ストレーナー（異物除塵グリル）
-    ctx.fillStyle = 'rgba(26, 62, 92, 0.72)';
-    ctx.fillRect(ix, iy, iw, 5.5);
-    ctx.fillStyle = 'rgba(130, 226, 255, 0.35)';
-    for (var gr = ix + 8; gr < ix + iw - 8; gr += 11) {
-      ctx.fillRect(gr, iy + 1.5, 6, 2.2);
-    }
-
-    // 背面冷深層波（奥行きレイヤー）
-    var waveAmp = running ? 3.0 : 0.8;
-    var waveFreq = running ? 4.8 : 1.5;
-    var waterTop = iy + tkH * 0.34;
-    ctx.fillStyle = 'rgba(16, 108, 168, 0.45)';
-    ctx.beginPath();
-    ctx.moveTo(ix, iy + tkH);
-    for (var wbx = 0; wbx <= iw; wbx += 4) {
-      var wby = waterTop - 1.8 + Math.sin(time * (waveFreq * 0.78) + wbx * 0.09 + 1.8) * (waveAmp * 0.85);
-      ctx.lineTo(ix + wbx, wby);
-    }
-    ctx.lineTo(ix + iw, iy + tkH);
-    ctx.closePath();
-    ctx.fill();
-
-    // 前面揺れる冷深層水面
-    var waterGrad = ctx.createLinearGradient(ix, waterTop, ix, iy + tkH);
-    waterGrad.addColorStop(0, 'rgba(56, 214, 255, 0.66)');
-    waterGrad.addColorStop(0.6, 'rgba(14, 102, 164, 0.78)');
-    waterGrad.addColorStop(1, 'rgba(7, 52, 96, 0.88)');
-    ctx.fillStyle = waterGrad;
-    ctx.beginPath();
-    ctx.moveTo(ix, iy + tkH);
-    for (var wx = 0; wx <= iw; wx += 4) {
-      var wy = waterTop + Math.sin(time * waveFreq + wx * 0.12) * waveAmp;
-      ctx.lineTo(ix + wx, wy);
-    }
-    ctx.lineTo(ix + iw, iy + tkH);
-    ctx.closePath();
-    ctx.fill();
-
-    // 水面メニスカス光線
-    ctx.strokeStyle = '#d4faff';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    for (var wx2 = 0; wx2 <= iw; wx2 += 4) {
-      var wy2 = waterTop + Math.sin(time * waveFreq + wx2 * 0.12) * waveAmp;
-      if (wx2 === 0) ctx.moveTo(ix + wx2, wy2);
-      else ctx.lineTo(ix + wx2, wy2);
-    }
-    ctx.stroke();
-
-    // 回転渦流ライン＆低温マイクロ気泡
     var impX = ix + iw * 0.5;
-    var impY = iy + tkH * 0.65;
-    if (running) {
-      ctx.strokeStyle = 'rgba(170, 246, 255, 0.35)';
-      ctx.lineWidth = 1.0;
-      ctx.beginPath();
-      ctx.arc(impX, impY, 14.5, -time * 3.5, -time * 3.5 + Math.PI * 1.25);
-      ctx.stroke();
+    var impY = iy + tkH * 0.52;
 
-      for (var cb = 0; cb < 6; cb += 1) {
-        var bProg = (time * 0.72 + cb * 0.167) % 1;
-        var bX = ix + 14 + ((cb * 23) % Math.max(24, iw - 28)) + Math.sin(time * 4 + cb) * 2.5;
-        var bY = iy + tkH - 3 - bProg * (tkH - waterTop + 8);
-        ctx.fillStyle = 'rgba(214, 252, 255, ' + (0.68 * (1 - bProg)).toFixed(2) + ')';
+    var hasArt = drawNodeBayArt(ctx, 'deep_water_intake', ix, iy, iw, tkH, 6, 1.15, 0.5, 0.5, {
+      dimmed: !running
+    });
+
+    if (hasArt) {
+      ctx.save();
+      roundRectPath(ctx, ix, iy, iw, tkH, 6);
+      ctx.clip();
+
+      if (running) {
+        // アートの遠心インペラ上に回るシアン冷水渦流ライン＆気泡
+        ctx.save();
+        ctx.translate(impX, impY);
+        ctx.rotate(time * 4.8);
+        ctx.strokeStyle = 'rgba(138, 246, 255, 0.58)';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([7, 7]);
         ctx.beginPath();
-        ctx.arc(bX, bY, 1.35, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.arc(0, 0, Math.min(16, tkH * 0.38), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        for (var cba = 0; cba < 6; cba += 1) {
+          var bProgA = (time * 0.72 + cba * 0.167) % 1;
+          var bXA = ix + 14 + ((cba * 23) % Math.max(24, iw - 28)) + Math.sin(time * 4 + cba) * 2.5;
+          var bYA = iy + tkH - 3 - bProgA * (tkH - 6);
+          ctx.fillStyle = 'rgba(214, 252, 255, ' + (0.72 * (1 - bProgA)).toFixed(2) + ')';
+          ctx.beginPath();
+          ctx.arc(bXA, bYA, 1.45, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
-    }
 
-    // 6枚羽根・遠心クライオポンプインペラ（タンク中央下）
-    var impSpeed = running ? 5.6 : 0.25;
-    ctx.save();
-    ctx.translate(impX, impY);
-    ctx.strokeStyle = 'rgba(72, 188, 232, 0.48)';
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.arc(0, 0, 12.2, 0, Math.PI * 2);
-    ctx.stroke();
+      // ガラス反射＆左右水位目盛ライン
+      ctx.strokeStyle = 'rgba(164, 238, 255, 0.35)';
+      ctx.lineWidth = 0.9;
+      for (var ma = 1; ma <= 3; ma += 1) {
+        var mya = iy + (tkH * ma) / 4;
+        ctx.beginPath();
+        ctx.moveTo(ix + 2, mya);
+        ctx.lineTo(ix + 6, mya);
+        ctx.moveTo(ix + iw - 6, mya);
+        ctx.lineTo(ix + iw - 2, mya);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      // フォールバック：ガラス低温水タンク＋2層水面＋6枚インペラ
+      ctx.save();
+      roundRectPath(ctx, ix, iy, iw, tkH, 6);
+      var tankBg = ctx.createLinearGradient(ix, iy, ix, iy + tkH);
+      tankBg.addColorStop(0, 'rgba(3, 15, 30, 0.94)');
+      tankBg.addColorStop(1, 'rgba(2, 10, 22, 0.94)');
+      ctx.fillStyle = tankBg;
+      ctx.fill();
+      ctx.clip();
 
-    ctx.rotate(time * impSpeed);
-    ctx.strokeStyle = 'rgba(224, 254, 255, 0.92)';
-    ctx.lineWidth = 1.65;
-    for (var bl = 0; bl < 6; bl += 1) {
-      ctx.rotate(Math.PI / 3);
+      ctx.fillStyle = 'rgba(26, 62, 92, 0.72)';
+      ctx.fillRect(ix, iy, iw, 5.5);
+      ctx.fillStyle = 'rgba(130, 226, 255, 0.35)';
+      for (var gr = ix + 8; gr < ix + iw - 8; gr += 11) {
+        ctx.fillRect(gr, iy + 1.5, 6, 2.2);
+      }
+
+      var waveAmp = running ? 3.0 : 0.8;
+      var waveFreq = running ? 4.8 : 1.5;
+      var waterTop = iy + tkH * 0.34;
+      ctx.fillStyle = 'rgba(16, 108, 168, 0.45)';
       ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.quadraticCurveTo(5.6, -4.4, 10.6, 0);
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#e0ae48';
-    ctx.strokeStyle = '#63410b';
-    ctx.lineWidth = 0.8;
-    ctx.beginPath();
-    ctx.arc(0, 0, 3.0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
+      ctx.moveTo(ix, iy + tkH);
+      for (var wbx = 0; wbx <= iw; wbx += 4) {
+        var wby = waterTop - 1.8 + Math.sin(time * (waveFreq * 0.78) + wbx * 0.09 + 1.8) * (waveAmp * 0.85);
+        ctx.lineTo(ix + wbx, wby);
+      }
+      ctx.lineTo(ix + iw, iy + tkH);
+      ctx.closePath();
+      ctx.fill();
 
-    // 水位目盛ライン（左右端・数値なし）＆ガラス光沢
-    ctx.strokeStyle = 'rgba(164, 238, 255, 0.32)';
-    ctx.lineWidth = 0.9;
-    for (var m = 1; m <= 3; m += 1) {
-      var my = iy + (tkH * m) / 4;
+      var waterGrad = ctx.createLinearGradient(ix, waterTop, ix, iy + tkH);
+      waterGrad.addColorStop(0, 'rgba(56, 214, 255, 0.66)');
+      waterGrad.addColorStop(0.6, 'rgba(14, 102, 164, 0.78)');
+      waterGrad.addColorStop(1, 'rgba(7, 52, 96, 0.88)');
+      ctx.fillStyle = waterGrad;
       ctx.beginPath();
-      ctx.moveTo(ix + 2, my);
-      ctx.lineTo(ix + 6, my);
-      ctx.moveTo(ix + iw - 6, my);
-      ctx.lineTo(ix + iw - 2, my);
-      ctx.stroke();
-    }
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.fillRect(ix + 3, iy + 6, 3, tkH - 12);
+      ctx.moveTo(ix, iy + tkH);
+      for (var wx = 0; wx <= iw; wx += 4) {
+        var wy = waterTop + Math.sin(time * waveFreq + wx * 0.12) * waveAmp;
+        ctx.lineTo(ix + wx, wy);
+      }
+      ctx.lineTo(ix + iw, iy + tkH);
+      ctx.closePath();
+      ctx.fill();
 
-    ctx.restore();
+      ctx.strokeStyle = '#d4faff';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (var wx2 = 0; wx2 <= iw; wx2 += 4) {
+        var wy2 = waterTop + Math.sin(time * waveFreq + wx2 * 0.12) * waveAmp;
+        if (wx2 === 0) ctx.moveTo(ix + wx2, wy2);
+        else ctx.lineTo(ix + wx2, wy2);
+      }
+      ctx.stroke();
+
+      var impYfb = iy + tkH * 0.65;
+      if (running) {
+        ctx.strokeStyle = 'rgba(170, 246, 255, 0.35)';
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.arc(impX, impYfb, 14.5, -time * 3.5, -time * 3.5 + Math.PI * 1.25);
+        ctx.stroke();
+
+        for (var cb = 0; cb < 6; cb += 1) {
+          var bProg = (time * 0.72 + cb * 0.167) % 1;
+          var bX = ix + 14 + ((cb * 23) % Math.max(24, iw - 28)) + Math.sin(time * 4 + cb) * 2.5;
+          var bY = iy + tkH - 3 - bProg * (tkH - waterTop + 8);
+          ctx.fillStyle = 'rgba(214, 252, 255, ' + (0.68 * (1 - bProg)).toFixed(2) + ')';
+          ctx.beginPath();
+          ctx.arc(bX, bY, 1.35, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      var impSpeed = running ? 5.6 : 0.25;
+      ctx.save();
+      ctx.translate(impX, impYfb);
+      ctx.strokeStyle = 'rgba(72, 188, 232, 0.48)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(0, 0, 12.2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.rotate(time * impSpeed);
+      ctx.strokeStyle = 'rgba(224, 254, 255, 0.92)';
+      ctx.lineWidth = 1.65;
+      for (var bl = 0; bl < 6; bl += 1) {
+        ctx.rotate(Math.PI / 3);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(5.6, -4.4, 10.6, 0);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#e0ae48';
+      ctx.strokeStyle = '#63410b';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.strokeStyle = 'rgba(164, 238, 255, 0.32)';
+      ctx.lineWidth = 0.9;
+      for (var m = 1; m <= 3; m += 1) {
+        var my = iy + (tkH * m) / 4;
+        ctx.beginPath();
+        ctx.moveTo(ix + 2, my);
+        ctx.lineTo(ix + 6, my);
+        ctx.moveTo(ix + iw - 6, my);
+        ctx.lineTo(ix + iw - 2, my);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.fillRect(ix + 3, iy + 6, 3, tkH - 12);
+      ctx.restore();
+    }
 
     // タンク外枠
     roundRectPath(ctx, ix, iy, iw, tkH, 6);
-    ctx.strokeStyle = running ? 'rgba(56, 214, 255, 0.7)' : 'rgba(92, 134, 166, 0.35)';
+    ctx.strokeStyle = running ? 'rgba(56, 214, 255, 0.72)' : 'rgba(92, 134, 166, 0.38)';
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
@@ -7360,77 +7919,114 @@
     var active = node.status === 'running' || node.activeFlashTimer > 0;
     var bayH = ih - 18;
 
-    ctx.save();
-    roundRectPath(ctx, ix, iy, iw, bayH, 6);
-    var bayBg = ctx.createLinearGradient(ix, iy, ix, iy + bayH);
-    bayBg.addColorStop(0, 'rgba(30, 16, 22, 0.94)');
-    bayBg.addColorStop(1, 'rgba(14, 8, 14, 0.94)');
-    ctx.fillStyle = bayBg;
-    ctx.fill();
-    ctx.clip();
+    var hasArt = drawNodeBayArt(ctx, 'drain_vent', ix, iy, iw, bayH, 6, 1.06, 0.5, 0.5, {
+      dimmed: !active,
+      dimFill: 'rgba(3, 10, 20, 0.48)'
+    });
 
-    // 内部排熱コアの赤熱放射
-    if (active) {
-      var coreGlow = 0.26 + 0.16 * Math.sin(time * 7.5);
-      var heatCore = ctx.createRadialGradient(
-        ix + iw * 0.5,
-        iy + bayH * 0.55,
-        3,
-        ix + iw * 0.5,
-        iy + bayH * 0.55,
-        iw * 0.52
-      );
-      heatCore.addColorStop(0, 'rgba(255, 138, 66, ' + coreGlow.toFixed(2) + ')');
-      heatCore.addColorStop(1, 'rgba(255, 70, 28, 0)');
-      ctx.fillStyle = heatCore;
-      ctx.fillRect(ix, iy, iw, bayH);
-    }
+    if (hasArt) {
+      ctx.save();
+      roundRectPath(ctx, ix, iy, iw, bayH, 6);
+      ctx.clip();
 
-    // 左右油圧ダンパーアクチュエータ（稼働時にストローク駆動）
-    var strokeOffset = active ? Math.sin(time * 5.2) * 1.6 : 0;
-    ctx.fillStyle = '#7c5328';
-    ctx.fillRect(ix + 2.5, iy + 4, 3.6, bayH - 8);
-    ctx.fillRect(ix + iw - 6.1, iy + 4, 3.6, bayH - 8);
-    ctx.fillStyle = '#e5b97d';
-    ctx.fillRect(ix + 3.4, iy + 7 + strokeOffset, 1.8, bayH - 14);
-    ctx.fillRect(ix + iw - 5.2, iy + 7 + strokeOffset, 1.8, bayH - 14);
-
-    // 3段の断熱チタンスリットルーバー
-    for (var s = 0; s < 3; s += 1) {
-      var sy = iy + 5 + s * ((bayH - 10) / 3);
-      var glow = active ? (0.55 + 0.45 * Math.sin(time * 7 + s * 1.4)) : 0.20;
-      var slotH = active ? (7.2 + Math.sin(time * 5.2) * 0.6) : 6.4;
-      roundRectPath(ctx, ix + 9, sy, iw - 18, slotH, 3);
-      var slotGrad = ctx.createLinearGradient(ix + 9, sy, ix + iw - 9, sy);
-      slotGrad.addColorStop(0, 'rgba(230, 88, 36, ' + (glow * 0.85).toFixed(2) + ')');
-      slotGrad.addColorStop(0.5, 'rgba(255, 166, 94, ' + glow.toFixed(2) + ')');
-      slotGrad.addColorStop(1, 'rgba(230, 88, 36, ' + (glow * 0.85).toFixed(2) + ')');
-      ctx.fillStyle = slotGrad;
       if (active) {
-        ctx.shadowColor = '#ff6b2b';
-        ctx.shadowBlur = 9;
+        // アート中央の熱気ルーバーへ重ねる排熱パルスグロー＆上昇熱気バブル
+        ctx.globalCompositeOperation = 'lighter';
+        var pulseGlow = 0.16 + 0.14 * Math.sin(time * 7.5);
+        var heatWash = ctx.createRadialGradient(
+          ix + iw * 0.5,
+          iy + bayH * 0.55,
+          3,
+          ix + iw * 0.5,
+          iy + bayH * 0.55,
+          iw * 0.46
+        );
+        heatWash.addColorStop(0, 'rgba(255, 146, 62, ' + pulseGlow.toFixed(2) + ')');
+        heatWash.addColorStop(1, 'rgba(255, 70, 28, 0)');
+        ctx.fillStyle = heatWash;
+        ctx.fillRect(ix, iy, iw, bayH);
+        ctx.globalCompositeOperation = 'source-over';
+
+        for (var hba = 0; hba < 5; hba += 1) {
+          var hpa = (time * 0.85 + hba * 0.2) % 1;
+          var hbxa = ix + 16 + ((hba * 24) % Math.max(20, iw - 32)) + Math.sin(time * 5 + hba * 1.7) * 2.4;
+          var hbya = iy + bayH - 4 - hpa * (bayH - 6);
+          ctx.fillStyle = 'rgba(255, 214, 162, ' + ((1 - hpa) * 0.78).toFixed(2) + ')';
+          ctx.beginPath();
+          ctx.arc(hbxa, hbya, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
+      ctx.restore();
+    } else {
+      ctx.save();
+      roundRectPath(ctx, ix, iy, iw, bayH, 6);
+      var bayBg = ctx.createLinearGradient(ix, iy, ix, iy + bayH);
+      bayBg.addColorStop(0, 'rgba(30, 16, 22, 0.94)');
+      bayBg.addColorStop(1, 'rgba(14, 8, 14, 0.94)');
+      ctx.fillStyle = bayBg;
       ctx.fill();
-      ctx.shadowBlur = 0;
+      ctx.clip();
 
-      ctx.strokeStyle = active ? '#ffdec2' : '#966b5a';
-      ctx.lineWidth = 0.7;
-      ctx.stroke();
-    }
-
-    // 上昇する熱気揺らぎ＆排熱バブルプルーム
-    if (active) {
-      for (var hb = 0; hb < 5; hb += 1) {
-        var hp = (time * 0.85 + hb * 0.2) % 1;
-        var hbx = ix + 16 + ((hb * 24) % Math.max(20, iw - 32)) + Math.sin(time * 5 + hb * 1.7) * 2.4;
-        var hby = iy + bayH - 4 - hp * (bayH - 6);
-        ctx.fillStyle = 'rgba(255, 206, 152, ' + ((1 - hp) * 0.72).toFixed(2) + ')';
-        ctx.beginPath();
-        ctx.arc(hbx, hby, 1.5, 0, Math.PI * 2);
-        ctx.fill();
+      if (active) {
+        var coreGlow = 0.26 + 0.16 * Math.sin(time * 7.5);
+        var heatCore = ctx.createRadialGradient(
+          ix + iw * 0.5,
+          iy + bayH * 0.55,
+          3,
+          ix + iw * 0.5,
+          iy + bayH * 0.55,
+          iw * 0.52
+        );
+        heatCore.addColorStop(0, 'rgba(255, 138, 66, ' + coreGlow.toFixed(2) + ')');
+        heatCore.addColorStop(1, 'rgba(255, 70, 28, 0)');
+        ctx.fillStyle = heatCore;
+        ctx.fillRect(ix, iy, iw, bayH);
       }
+
+      var strokeOffset = active ? Math.sin(time * 5.2) * 1.6 : 0;
+      ctx.fillStyle = '#7c5328';
+      ctx.fillRect(ix + 2.5, iy + 4, 3.6, bayH - 8);
+      ctx.fillRect(ix + iw - 6.1, iy + 4, 3.6, bayH - 8);
+      ctx.fillStyle = '#e5b97d';
+      ctx.fillRect(ix + 3.4, iy + 7 + strokeOffset, 1.8, bayH - 14);
+      ctx.fillRect(ix + iw - 5.2, iy + 7 + strokeOffset, 1.8, bayH - 14);
+
+      for (var s = 0; s < 3; s += 1) {
+        var sy = iy + 5 + s * ((bayH - 10) / 3);
+        var glow = active ? (0.55 + 0.45 * Math.sin(time * 7 + s * 1.4)) : 0.20;
+        var slotH = active ? (7.2 + Math.sin(time * 5.2) * 0.6) : 6.4;
+        roundRectPath(ctx, ix + 9, sy, iw - 18, slotH, 3);
+        var slotGrad = ctx.createLinearGradient(ix + 9, sy, ix + iw - 9, sy);
+        slotGrad.addColorStop(0, 'rgba(230, 88, 36, ' + (glow * 0.85).toFixed(2) + ')');
+        slotGrad.addColorStop(0.5, 'rgba(255, 166, 94, ' + glow.toFixed(2) + ')');
+        slotGrad.addColorStop(1, 'rgba(230, 88, 36, ' + (glow * 0.85).toFixed(2) + ')');
+        ctx.fillStyle = slotGrad;
+        if (active) {
+          ctx.shadowColor = '#ff6b2b';
+          ctx.shadowBlur = 9;
+        }
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        ctx.strokeStyle = active ? '#ffdec2' : '#966b5a';
+        ctx.lineWidth = 0.7;
+        ctx.stroke();
+      }
+
+      if (active) {
+        for (var hb = 0; hb < 5; hb += 1) {
+          var hp = (time * 0.85 + hb * 0.2) % 1;
+          var hbx = ix + 16 + ((hb * 24) % Math.max(20, iw - 32)) + Math.sin(time * 5 + hb * 1.7) * 2.4;
+          var hby = iy + bayH - 4 - hp * (bayH - 6);
+          ctx.fillStyle = 'rgba(255, 206, 152, ' + ((1 - hp) * 0.72).toFixed(2) + ')';
+          ctx.beginPath();
+          ctx.arc(hbx, hby, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
     }
-    ctx.restore();
 
     roundRectPath(ctx, ix, iy, iw, bayH, 6);
     ctx.strokeStyle = active ? 'rgba(255, 122, 69, 0.76)' : 'rgba(180, 108, 76, 0.42)';
@@ -7456,110 +8052,166 @@
 
   function drawHydrothermalTurbineInternals(ctx, node, ix, iy, iw, ih, time) {
     var bayH = ih - 18;
-    var cx = ix + (iw - 24) * 0.5;
-    var cy = iy + bayH * 0.5;
-    var r = Math.min((iw - 28) * 0.39, bayH * 0.40);
     var rpmRatio = clamp((node.turbineRpm || 0) / 360, 0, 1);
 
-    // タービン外輪ケーシング＆8極銅誘導ステーターコイル
-    ctx.save();
-    ctx.translate(cx, cy);
+    var hasArt = drawNodeBayArt(ctx, 'hydrothermal_turbine', ix, iy, iw, bayH, 6, 1.12, 0.5, 0.5, {
+      dimmed: rpmRatio <= 0.08,
+      dimFill: 'rgba(3, 10, 20, 0.48)'
+    });
 
-    // ステーターコイルブロック（8極）
-    for (var sc = 0; sc < 8; sc += 1) {
-      var sa = (sc / 8) * Math.PI * 2;
+    if (hasArt) {
+      var artCx = ix + iw * 0.5;
+      var artCy = iy + bayH * 0.5;
+      var artR = Math.min(iw * 0.25, bayH * 0.40);
+
       ctx.save();
-      ctx.rotate(sa);
-      ctx.fillStyle = rpmRatio > 0.2 ? '#c47228' : '#6e4522';
-      ctx.fillRect(r + 1.8, -2.6, 4.2, 5.2);
-      ctx.fillStyle = rpmRatio > 0.2 ? '#ffd98a' : '#9c6838';
-      ctx.fillRect(r + 2.4, -1.6, 1.4, 3.2);
+      roundRectPath(ctx, ix, iy, iw, bayH, 6);
+      ctx.clip();
+
+      if (rpmRatio > 0.08) {
+        ctx.save();
+        ctx.translate(artCx, artCy);
+        ctx.globalCompositeOperation = 'lighter';
+
+        // アートのタービン羽根へ重ねる高速回転光残像＆誘導発電スパーク
+        var rotCore = ctx.createRadialGradient(0, 0, 2, 0, 0, artR);
+        rotCore.addColorStop(0, 'rgba(255, 200, 96, ' + (0.14 + rpmRatio * 0.22).toFixed(2) + ')');
+        rotCore.addColorStop(1, 'rgba(255, 100, 30, 0)');
+        ctx.fillStyle = rotCore;
+        ctx.beginPath();
+        ctx.arc(0, 0, artR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = 'rgba(255, 218, 92, ' + (0.25 + rpmRatio * 0.55).toFixed(2) + ')';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([9, 8]);
+        ctx.beginPath();
+        ctx.arc(0, 0, artR - 1, -(node.turbineAngle || time * 6), -(node.turbineAngle || time * 6) + Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (rpmRatio > 0.25) {
+          for (var spk = 0; spk < 2; spk += 1) {
+            var sparkA = time * (9.5 + spk * 3.1) + spk * Math.PI;
+            var spX = Math.cos(sparkA) * (artR + 2);
+            var spY = Math.sin(sparkA) * (artR + 2);
+            ctx.strokeStyle = 'rgba(255, 245, 168, ' + (rpmRatio * 0.85).toFixed(2) + ')';
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.moveTo(spX * 0.72, spY * 0.72);
+            ctx.lineTo(spX * 0.92 + Math.sin(time * 27 + spk) * 2.5, spY * 0.92 + Math.cos(time * 23 + spk) * 2.5);
+            ctx.lineTo(spX * 1.08, spY * 1.08);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+      ctx.restore();
+
+      roundRectPath(ctx, ix, iy, iw, bayH, 6);
+      ctx.strokeStyle = rpmRatio > 0.1 ? 'rgba(255, 168, 66, 0.72)' : 'rgba(141, 91, 52, 0.45)';
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+    } else {
+      // フォールバック：プロシージャル8極銅ステーター＋8枚真鍮タービン羽根
+      var cx = ix + (iw - 24) * 0.5;
+      var cy = iy + bayH * 0.5;
+      var r = Math.min((iw - 28) * 0.39, bayH * 0.40);
+
+      ctx.save();
+      ctx.translate(cx, cy);
+
+      for (var sc = 0; sc < 8; sc += 1) {
+        var sa = (sc / 8) * Math.PI * 2;
+        ctx.save();
+        ctx.rotate(sa);
+        ctx.fillStyle = rpmRatio > 0.2 ? '#c47228' : '#6e4522';
+        ctx.fillRect(r + 1.8, -2.6, 4.2, 5.2);
+        ctx.fillStyle = rpmRatio > 0.2 ? '#ffd98a' : '#9c6838';
+        ctx.fillRect(r + 2.4, -1.6, 1.4, 3.2);
+        ctx.restore();
+      }
+
+      ctx.fillStyle = 'rgba(18, 12, 22, 0.94)';
+      ctx.strokeStyle = rpmRatio > 0.1 ? '#ff9436' : '#8d5b34';
+      ctx.lineWidth = 2.2;
+      if (rpmRatio > 0.2) {
+        ctx.shadowColor = '#ff9436';
+        ctx.shadowBlur = 12;
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      var magGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, r);
+      magGlow.addColorStop(0, 'rgba(255, 168, 72, ' + (0.14 + rpmRatio * 0.42).toFixed(2) + ')');
+      magGlow.addColorStop(0.7, 'rgba(255, 92, 34, ' + (0.06 + rpmRatio * 0.18).toFixed(2) + ')');
+      magGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = magGlow;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (rpmRatio > 0.25) {
+        ctx.strokeStyle = 'rgba(255, 216, 77, ' + (rpmRatio * 0.58).toFixed(2) + ')';
+        ctx.lineWidth = 2.0;
+        ctx.setLineDash([10, 8]);
+        ctx.beginPath();
+        ctx.arc(0, 0, r - 1, -time * 12, -time * 12 + Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (rpmRatio > 0.35) {
+        var sparkA2 = time * 9.5;
+        var spX2 = Math.cos(sparkA2) * (r - 1);
+        var spY2 = Math.sin(sparkA2) * (r - 1);
+        ctx.strokeStyle = 'rgba(255, 245, 168, ' + (rpmRatio * 0.8).toFixed(2) + ')';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(spX2 * 0.72, spY2 * 0.72);
+        ctx.lineTo(spX2 * 0.9 + Math.sin(time * 27) * 2.5, spY2 * 0.9 + Math.cos(time * 23) * 2.5);
+        ctx.lineTo(spX2 * 1.05, spY2 * 1.05);
+        ctx.stroke();
+      }
+
+      ctx.rotate(node.turbineAngle || 0);
+      for (var b = 0; b < 8; b += 1) {
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = b % 2 === 0 ? '#ffd84d' : '#f29838';
+        ctx.beginPath();
+        ctx.moveTo(0, -1.6);
+        ctx.quadraticCurveTo(r * 0.56, -5.8, r - 1.2, -1.3);
+        ctx.lineTo(r - 1.2, 1.3);
+        ctx.quadraticCurveTo(r * 0.56, -1.8, 0, 1.6);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.fillStyle = '#fff3bf';
+      ctx.strokeStyle = '#734a10';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#8a5812';
+      ctx.beginPath();
+      ctx.arc(0, 0, 1.4, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
 
-    ctx.fillStyle = 'rgba(18, 12, 22, 0.94)';
-    ctx.strokeStyle = rpmRatio > 0.1 ? '#ff9436' : '#8d5b34';
-    ctx.lineWidth = 2.2;
-    if (rpmRatio > 0.2) {
-      ctx.shadowColor = '#ff9436';
-      ctx.shadowBlur = 12;
-    }
-    ctx.beginPath();
-    ctx.arc(0, 0, r + 3.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.shadowBlur = 0;
-
-    // 内部地熱コア放射光
-    var magGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, r);
-    magGlow.addColorStop(0, 'rgba(255, 168, 72, ' + (0.14 + rpmRatio * 0.42).toFixed(2) + ')');
-    magGlow.addColorStop(0.7, 'rgba(255, 92, 34, ' + (0.06 + rpmRatio * 0.18).toFixed(2) + ')');
-    magGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = magGlow;
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 高速回転時の残像光リング＋誘導発電スパーク
-    if (rpmRatio > 0.25) {
-      ctx.strokeStyle = 'rgba(255, 216, 77, ' + (rpmRatio * 0.58).toFixed(2) + ')';
-      ctx.lineWidth = 2.0;
-      ctx.setLineDash([10, 8]);
-      ctx.beginPath();
-      ctx.arc(0, 0, r - 1, -time * 12, -time * 12 + Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-    if (rpmRatio > 0.35) {
-      var sparkA = time * 9.5;
-      var spX = Math.cos(sparkA) * (r - 1);
-      var spY = Math.sin(sparkA) * (r - 1);
-      ctx.strokeStyle = 'rgba(255, 245, 168, ' + (rpmRatio * 0.8).toFixed(2) + ')';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(spX * 0.72, spY * 0.72);
-      ctx.lineTo(spX * 0.9 + Math.sin(time * 27) * 2.5, spY * 0.9 + Math.cos(time * 23) * 2.5);
-      ctx.lineTo(spX * 1.05, spY * 1.05);
-      ctx.stroke();
-    }
-
-    // 8枚の曲面真鍮タービン羽根
-    ctx.rotate(node.turbineAngle || 0);
-    for (var b = 0; b < 8; b += 1) {
-      ctx.rotate(Math.PI / 4);
-      ctx.fillStyle = b % 2 === 0 ? '#ffd84d' : '#f29838';
-      ctx.beginPath();
-      ctx.moveTo(0, -1.6);
-      ctx.quadraticCurveTo(r * 0.56, -5.8, r - 1.2, -1.3);
-      ctx.lineTo(r - 1.2, 1.3);
-      ctx.quadraticCurveTo(r * 0.56, -1.8, 0, 1.6);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // 中心真鍮ハブボルト＋ピンディテール
-    ctx.fillStyle = '#fff3bf';
-    ctx.strokeStyle = '#734a10';
-    ctx.lineWidth = 1.0;
-    ctx.beginPath();
-    ctx.arc(0, 0, 4.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#8a5812';
-    ctx.beginPath();
-    ctx.arc(0, 0, 1.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // 右側銅フレーム垂直発電ゲージ
-    var gx = ix + iw - 15;
+    // 右側銅フレーム垂直発電ゲージ（アート/フォールバック共通）
+    var gx = ix + iw - 14;
     var gy = iy + 2;
     var gh = Math.max(20, bayH - 4);
-    roundRectPath(ctx, gx, gy, 11, gh, 3);
-    ctx.fillStyle = 'rgba(2, 10, 22, 0.94)';
+    roundRectPath(ctx, gx, gy, 10, gh, 3);
+    ctx.fillStyle = 'rgba(2, 10, 22, 0.92)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 216, 77, 0.46)';
+    ctx.strokeStyle = 'rgba(255, 216, 77, 0.48)';
     ctx.lineWidth = 1.05;
     ctx.stroke();
 
@@ -7570,11 +8222,10 @@
       gg.addColorStop(0.55, '#ffd84d');
       gg.addColorStop(1, '#fff8c4');
       ctx.fillStyle = gg;
-      roundRectPath(ctx, gx + 2, gy + gh - 2 - fillH, 7, fillH, 2);
+      roundRectPath(ctx, gx + 2, gy + gh - 2 - fillH, 6, fillH, 2);
       ctx.fill();
     }
 
-    // 目盛ノッチ
     ctx.fillStyle = 'rgba(255, 232, 164, 0.45)';
     for (var gt = 1; gt <= 3; gt += 1) {
       ctx.fillRect(gx + 1.5, gy + (gh * gt) / 4, 2.5, 1);
@@ -8952,7 +9603,31 @@
 
       var iconWrap = doc.createElement('span');
       iconWrap.className = 'part-icon';
-      iconWrap.innerHTML = createPartMiniSvgIcon(partId);
+      if (iconWrap.style) {
+        iconWrap.style.overflow = 'hidden';
+      }
+      var thumbSrc = ART_ASSET_PATHS[partId];
+      if (thumbSrc) {
+        (function (wrapEl, pid, pName, srcPath) {
+          var thumbImg = doc.createElement('img');
+          thumbImg.className = 'part-icon-img';
+          thumbImg.alt = pName;
+          if (thumbImg.style) {
+            thumbImg.style.width = '100%';
+            thumbImg.style.height = '100%';
+            thumbImg.style.objectFit = 'cover';
+            thumbImg.style.borderRadius = '5px';
+            thumbImg.style.display = 'block';
+          }
+          thumbImg.onerror = function () {
+            wrapEl.innerHTML = createPartMiniSvgIcon(pid);
+          };
+          wrapEl.appendChild(thumbImg);
+          thumbImg.src = srcPath;
+        })(iconWrap, partId, part.name, thumbSrc);
+      } else {
+        iconWrap.innerHTML = createPartMiniSvgIcon(partId);
+      }
       topRow.appendChild(iconWrap);
 
       var costEl = doc.createElement('span');
@@ -10151,6 +10826,7 @@
       state.viewport.height = global.innerHeight || state.viewport.height;
     }
 
+    preloadArtAssets(false);
     var loadRes = loadGame({ viewport: state.viewport });
     initUI();
     runtime.initialized = true;

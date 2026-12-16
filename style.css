@@ -21,8 +21,8 @@
   --brass-bright: #f2cf82;
   --brass-mid: #c69749;
   --brass-dark: #6b4d1d;
-  --brass-hairline: rgba(214, 173, 98, 0.42);
-  --brass-hairline-soft: rgba(214, 173, 98, 0.22);
+  --brass-hairline: rgba(224, 182, 102, 0.48);
+  --brass-hairline-soft: rgba(224, 182, 102, 0.26);
 
   /* ネオン・発光・ステータスカラー */
   --cyan-neon: #00f0ff;
@@ -47,9 +47,9 @@
   /* レイアウト・エフェクト共通値 */
   --panel-radius: 12px;
   --card-radius: 9px;
-  --glass-blur: blur(14px) saturate(135%);
-  --panel-shadow: 0 14px 36px rgba(0, 4, 14, 0.78), 0 0 24px rgba(0, 170, 225, 0.08);
-  --inset-bevel: inset 0 1px 0 rgba(162, 240, 255, 0.18), inset 0 -1px 0 rgba(0, 0, 0, 0.6);
+  --glass-blur: blur(16px) saturate(145%);
+  --panel-shadow: 0 14px 38px rgba(0, 4, 14, 0.8), 0 0 26px rgba(0, 190, 240, 0.12);
+  --inset-bevel: inset 0 1px 0 rgba(176, 242, 255, 0.24), inset 0 0 0 1px rgba(0, 240, 255, 0.08), inset 0 -1px 0 rgba(0, 0, 0, 0.65);
   --transition-fast: 0.16s cubic-bezier(0.22, 1, 0.36, 1);
   --transition-med: 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -186,7 +186,7 @@ ul {
 .glass-panel {
   position: relative;
   z-index: 20;
-  background: linear-gradient(160deg, rgba(10, 32, 62, 0.86) 0%, rgba(4, 15, 32, 0.92) 60%, rgba(3, 11, 24, 0.95) 100%);
+  background: linear-gradient(160deg, rgba(8, 28, 56, 0.78) 0%, rgba(4, 15, 32, 0.86) 58%, rgba(2, 10, 22, 0.91) 100%);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--brass-hairline);
@@ -202,7 +202,8 @@ ul {
   border-radius: inherit;
   pointer-events: none;
   background:
-    linear-gradient(90deg, transparent 4%, rgba(242, 207, 130, 0.42) 22%, rgba(0, 240, 255, 0.48) 50%, rgba(242, 207, 130, 0.42) 78%, transparent 96%) top / 100% 1px no-repeat,
+    linear-gradient(90deg, transparent 3%, rgba(242, 207, 130, 0.52) 20%, rgba(0, 240, 255, 0.58) 50%, rgba(242, 207, 130, 0.52) 80%, transparent 97%) top / 100% 1px no-repeat,
+    linear-gradient(90deg, transparent 12%, rgba(0, 240, 255, 0.18) 50%, transparent 88%) bottom / 100% 1px no-repeat,
     repeating-linear-gradient(
       0deg,
       rgba(120, 225, 255, 0.018) 0px,
@@ -374,12 +375,12 @@ ul {
   flex-wrap: wrap;
   gap: 8px 12px;
   padding: 7px 13px;
-  background: linear-gradient(175deg, rgba(10, 33, 66, 0.88) 0%, rgba(4, 15, 33, 0.94) 100%);
+  background: linear-gradient(175deg, rgba(7, 25, 52, 0.8) 0%, rgba(3, 13, 29, 0.89) 100%);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--brass-hairline);
   border-radius: var(--panel-radius);
-  box-shadow: var(--panel-shadow), var(--inset-bevel);
+  box-shadow: var(--panel-shadow), var(--inset-bevel), 0 1px 0 rgba(0, 240, 255, 0.14);
 }
 
 #top-hud::before {
@@ -389,8 +390,8 @@ ul {
   border-radius: inherit;
   pointer-events: none;
   background:
-    linear-gradient(90deg, transparent 2%, rgba(242, 207, 130, 0.55) 18%, rgba(0, 240, 255, 0.55) 50%, rgba(242, 207, 130, 0.55) 82%, transparent 98%) top / 100% 1px no-repeat,
-    linear-gradient(90deg, transparent 10%, rgba(198, 151, 73, 0.35) 50%, transparent 90%) bottom / 100% 1px no-repeat;
+    linear-gradient(90deg, transparent 2%, rgba(242, 207, 130, 0.62) 18%, rgba(0, 240, 255, 0.64) 50%, rgba(242, 207, 130, 0.62) 82%, transparent 98%) top / 100% 1px no-repeat,
+    linear-gradient(90deg, transparent 8%, rgba(198, 151, 73, 0.42) 32%, rgba(0, 240, 255, 0.28) 50%, rgba(198, 151, 73, 0.42) 68%, transparent 92%) bottom / 100% 1px no-repeat;
 }
 
 .hud-brand {
@@ -1715,18 +1716,65 @@ ul {
 
 .part-icon,
 .part-card-icon {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 26px;
   height: 26px;
   border-radius: 6px;
-  border: 1px solid rgba(0, 240, 255, 0.34);
-  background: radial-gradient(circle at 32% 32%, rgba(0, 240, 255, 0.22), rgba(3, 14, 30, 0.92));
+  border: 1px solid rgba(224, 182, 102, 0.48);
+  background: radial-gradient(circle at 32% 32%, rgba(0, 240, 255, 0.2), rgba(3, 14, 30, 0.94));
   color: var(--cyan-soft);
   font-size: 14px;
   flex-shrink: 0;
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.75), 0 0 8px rgba(0, 240, 255, 0.18);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.part-icon::after,
+.part-card-icon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 246, 214, 0.34),
+    inset 0 0 0 1px rgba(0, 240, 255, 0.24),
+    inset 0 -4px 8px rgba(2, 8, 20, 0.38);
+}
+
+.part-icon-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+  border-radius: inherit;
+  filter: contrast(1.06) saturate(1.12);
+  transition: transform var(--transition-fast), filter var(--transition-fast);
+}
+
+.part-card:hover:not(.is-locked) .part-icon,
+.part-card:hover:not(.is-locked) .part-card-icon {
+  border-color: rgba(0, 240, 255, 0.72);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.68), 0 0 11px rgba(0, 240, 255, 0.36);
+}
+
+.part-card:hover:not(.is-locked) .part-icon-img {
+  transform: scale(1.07);
+  filter: contrast(1.1) saturate(1.18) brightness(1.08);
+}
+
+.part-card.is-placing .part-icon,
+.part-card.is-selected .part-icon,
+.part-card.is-placing .part-card-icon,
+.part-card.is-selected .part-card-icon {
+  border-color: var(--cyan-neon);
+  box-shadow: 0 0 12px rgba(0, 240, 255, 0.52), inset 0 0 0 1px rgba(255, 211, 90, 0.38);
 }
 
 .part-icon svg,
@@ -2748,6 +2796,7 @@ ul {
     justify-self: start;
     width: min(286px, 100%);
     z-index: 35;
+    background: linear-gradient(160deg, rgba(7, 24, 48, 0.94) 0%, rgba(3, 12, 26, 0.97) 100%);
   }
 
   #boogie-dock {
