@@ -150,14 +150,18 @@
       boogieMessage: TUTORIAL_STEPS[0].message || '',
       boogieOverrideMessage: null,
       checklistStatus: {},
+      stepHoldTimer: 0,
       guideLinks: [],
       tutorialFlags: {
         bottleneckObserved: false,
         highPurityDelivered: false,
         cooledObserved: false,
         overheatObserved: false,
+        wasteBlockedObserved: false,
+        powerStarvedObserved: false,
         turbineStarted: false,
         filterProduced: false,
+        purifiedCoolantDeliveredCount: 0,
         tidyNotified: false
       },
       uplinkHistory: [],
@@ -682,6 +686,10 @@
       coolantItems: Array.isArray(opts.coolantItems) ? opts.coolantItems.slice(0, 6) : [],
       coolantBuffer: 0,
       coolCycleTimer: 0,
+      wasteBuffer: Number.isFinite(opts.wasteBuffer) ? clamp(opts.wasteBuffer, 0, 10) : 0,
+      isWasteBlocked: Boolean(opts.isWasteBlocked),
+      powerStarvedTimer: Number.isFinite(opts.powerStarvedTimer) ? Math.max(0, opts.powerStarvedTimer) : 0,
+      isPowerStarved: Boolean(opts.isPowerStarved),
       processTimer: Number.isFinite(opts.processTimer) ? clamp(opts.processTimer, 0, 10) : 0,
       heat: Number.isFinite(opts.heat)
         ? clamp(opts.heat, CONFIG.BASE_TEMP, CONFIG.MAX_TEMP)
@@ -695,6 +703,7 @@
       effectiveInterval: part.process && part.process.processInterval ? part.process.processInterval : 1.0,
       lastOutputResource: null,
       producedCount: Number.isFinite(opts.producedCount) ? Math.max(0, opts.producedCount) : 0,
+      portRrIndex: (opts.portRrIndex && typeof opts.portRrIndex === 'object') ? Object.assign({}, opts.portRrIndex) : {},
       // surface_uplink 専用
       queueItems: [],
       queueLoad: 0,
@@ -706,6 +715,7 @@
       turbineRpm: 0,
       turbineAngle: 0,
       hotWaterRecentRate: 0,
+      lastHotWaterTime: Number.isFinite(opts.lastHotWaterTime) ? opts.lastHotWaterTime : -999,
       // 表示補助
       activeFlashTimer: 0,
       lastActiveTime: -999
@@ -1960,6 +1970,17 @@
     return count;
   }
 
+  function createPowerPacketProgressOffset(connId) {
+    var countSameStart = 0;
+    for (var i = 0; i < state.packets.length; i += 1) {
+      var p = state.packets[i];
+      if (p.connId === connId && p.progress <= 0.14) {
+        countSameStart += 1;
+      }
+    }
+    return clamp(countSameStart * 0.045, 0, 0.18);
+  }
+
   function emitPacketFromPort(sourceNode, portId, resourceId, payload) {
     var outs = getOutgoingConnections(sourceNode.id, portId);
     if (outs.length === 0) {
@@ -1973,24 +1994,24 @@
 
     var extra = payload || {};
     var emitted = 0;
-    sourceNode.producedCount += 1;
-    sourceNode.activeFlashTimer = 0.28;
-    sourceNode.lastActiveTime = state.simTime;
 
-    for (var i = 0; i < outs.length; i += 1) {
-      var conn = outs[i];
+    function pushPacketToConn(conn) {
       conn.resourceId = resourceId;
       conn.lastPulseTime = state.simTime;
 
       if (countPacketsOnConnection(conn.id) >= CONFIG.MAX_PARTICLES_ON_CABLE) {
-        continue;
+        return false;
       }
+
+      var initProg = extra.initialProgress !== undefined
+        ? clamp(extra.initialProgress, 0, 0.25)
+        : (resourceId === 'power' ? createPowerPacketProgressOffset(conn.id) : 0);
 
       state.packets.push({
         id: generateId('pkt'),
         connId: conn.id,
         resourceId: resourceId,
-        progress: 0,
+        progress: initProg,
         speed: resDef.speed,
         value: extra.value !== undefined ? extra.value : resDef.baseValue,
         bandwidthLoad: extra.bandwidthLoad !== undefined ? extra.bandwidthLoad : resDef.bandwidthLoad,
@@ -2002,7 +2023,40 @@
         sourceNodeId: sourceNode.id,
         sourcePartId: sourceNode.partId
       });
-      emitted += 1;
+      return true;
+    }
+
+    if (CONFIG.ROUND_ROBIN_SPLIT) {
+      if (!sourceNode.portRrIndex || typeof sourceNode.portRrIndex !== 'object') {
+        sourceNode.portRrIndex = {};
+      }
+      var rawIdx = sourceNode.portRrIndex[portId];
+      var startIdx = Number.isFinite(rawIdx) && rawIdx >= 0 ? Math.floor(rawIdx) % outs.length : 0;
+
+      for (var attempt = 0; attempt < outs.length; attempt += 1) {
+        var pickIdx = (startIdx + attempt) % outs.length;
+        var conn = outs[pickIdx];
+        if (pushPacketToConn(conn)) {
+          sourceNode.portRrIndex[portId] = (pickIdx + 1) % outs.length;
+          sourceNode.producedCount += 1;
+          sourceNode.activeFlashTimer = 0.28;
+          sourceNode.lastActiveTime = state.simTime;
+          emitted = 1;
+          break;
+        }
+      }
+      return emitted;
+    }
+
+    for (var i = 0; i < outs.length; i += 1) {
+      if (pushPacketToConn(outs[i])) {
+        emitted += 1;
+      }
+    }
+    if (emitted > 0) {
+      sourceNode.producedCount += 1;
+      sourceNode.activeFlashTimer = 0.28;
+      sourceNode.lastActiveTime = state.simTime;
     }
 
     return emitted;
@@ -2021,6 +2075,10 @@
     if (toPortId === 'in_power' && resId === 'power') {
       var maxPower = proc.powerBufferMax || 6;
       toNode.powerBuffer = Math.min(maxPower, toNode.powerBuffer + (pkt.powerAmount || 1));
+      if (proc.powerCostPerCycle !== undefined && toNode.powerBuffer >= proc.powerCostPerCycle) {
+        toNode.powerStarvedTimer = 0;
+        toNode.isPowerStarved = false;
+      }
       return;
     }
 
@@ -2036,17 +2094,23 @@
       }
       if (toPortId === 'in_coolant' && (resId === 'deep_water' || resId === 'purified_coolant')) {
         var maxCool = proc.coolantBufferMax || 6;
+        var acceptedCoolant = false;
         if (toNode.coolantItems.length < maxCool) {
           toNode.coolantItems.push(resId);
           toNode.coolantBuffer = toNode.coolantItems.length;
+          acceptedCoolant = true;
         } else if (resId === 'purified_coolant') {
           // 既に満杯でも高純度冷却液を優先して差し替える
           for (var ci = 0; ci < toNode.coolantItems.length; ci += 1) {
             if (toNode.coolantItems[ci] === 'deep_water') {
               toNode.coolantItems[ci] = 'purified_coolant';
+              acceptedCoolant = true;
               break;
             }
           }
+        }
+        if (resId === 'purified_coolant' && mode !== 'filter' && (acceptedCoolant || toNode.coolantItems.length >= maxCool)) {
+          state.tutorialFlags.purifiedCoolantDeliveredCount = (state.tutorialFlags.purifiedCoolantDeliveredCount || 0) + 1;
         }
         return;
       }
@@ -2080,6 +2144,7 @@
         toNode.inputBuffer = Math.min(maxHot, toNode.inputBuffer + 1);
         if (toNode.partId === 'hydrothermal_turbine') {
           toNode.hotWaterRecentRate += 1;
+          toNode.lastHotWaterTime = state.simTime;
         }
       }
     }
@@ -2127,16 +2192,69 @@
     state.packets = activePackets;
   }
 
+  var POWER_STARVE_THRESHOLD_SEC = 1.8;
+
+  function updatePowerStarvation(node, isRunnable, hasPower, dt) {
+    var wasStarved = Boolean(node.isPowerStarved);
+    if (!isRunnable || hasPower) {
+      node.powerStarvedTimer = 0;
+      node.isPowerStarved = false;
+      return false;
+    }
+    node.powerStarvedTimer = (node.powerStarvedTimer || 0) + dt;
+    if (node.powerStarvedTimer >= POWER_STARVE_THRESHOLD_SEC) {
+      node.isPowerStarved = true;
+      if (!wasStarved) {
+        pushFxEvent({
+          type: 'power_starved',
+          nodeId: node.id,
+          x: node.x + node.width * 0.5,
+          y: node.y + node.height * 0.5
+        });
+        safeAudio('playWarning');
+        if (!state.tutorialFlags.powerStarvedObserved) {
+          state.tutorialFlags.powerStarvedObserved = true;
+          var psQuip = pickQuip(BOOGIE_QUIPS.powerStarved);
+          if (psQuip) {
+            setBoogieOverride(psQuip.text, psQuip.mood, 5.5);
+          }
+        }
+      }
+    }
+    return node.isPowerStarved;
+  }
+
   function updateGenericModuleHeatAndCooling(node, part, dt) {
     var heatConf = part.heat;
+    var wasteMax = (heatConf && heatConf.wasteBufferMax) || CONFIG.WASTE_BUFFER_MAX || 4;
+    var wastePerCooling = (heatConf && heatConf.wastePerCooling) || 1;
+    node.wasteBuffer = Number.isFinite(node.wasteBuffer) ? Math.max(0, node.wasteBuffer) : 0;
+
     node.heat = Math.max(CONFIG.BASE_TEMP, node.heat - heatConf.ambientCoolRate * dt);
     node.coolBoostTimer = Math.max(0, node.coolBoostTimer - dt);
     node.coolCycleTimer = Math.max(0, node.coolCycleTimer - dt);
 
-    // 冷却液が到着していれば定期サイクルで熱交換して温排水を排出
+    function tryDrainWasteOnce() {
+      if (node.wasteBuffer > 0 && getOutgoingConnections(node.id, 'out_waste').length > 0) {
+        if (emitPacketFromPort(node, 'out_waste', 'hot_water', { thermalEnergy: 1.0 }) > 0) {
+          node.wasteBuffer = Math.max(0, node.wasteBuffer - 1);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // 既に溜まっている温排水があれば先に排出を試みる
+    tryDrainWasteOnce();
+    var wasWasteBlocked = Boolean(node.isWasteBlocked);
+    node.isWasteBlocked = node.wasteBuffer >= wasteMax;
+
+    // 冷却液が到着していて背圧詰まり中でなければ定期サイクルで熱交換して温排水を発生
     var mode = node.config && node.config.mode === 'filter' ? 'filter' : 'data';
     var hasHeatOrRunning = node.heat > CONFIG.BASE_TEMP + 1.2 || node.powerBuffer > 0 || (state.simTime - node.lastActiveTime < 2.0);
     var shouldCool =
+      !node.isWasteBlocked &&
+      node.wasteBuffer < wasteMax &&
       node.coolantItems.length > 0 &&
       node.coolCycleTimer <= 0 &&
       (node.heat > CONFIG.BASE_TEMP + 4 || node.coolBoostTimer <= 2.0 || (hasHeatOrRunning && getOutgoingConnections(node.id, 'out_waste').length > 0));
@@ -2160,9 +2278,11 @@
       node.coolCycleTimer = 0.78;
       state.tutorialFlags.cooledObserved = true;
 
-      emitPacketFromPort(node, 'out_waste', 'hot_water', { thermalEnergy: 1.0 });
+      node.wasteBuffer = Math.min(wasteMax, node.wasteBuffer + wastePerCooling);
+      tryDrainWasteOnce();
+      node.isWasteBlocked = node.wasteBuffer >= wasteMax;
 
-      if (!prevBoost && node.heat <= CONFIG.COOL_BOOST_TEMP) {
+      if (!node.isWasteBlocked && !prevBoost && node.heat <= CONFIG.COOL_BOOST_TEMP) {
         pushFxEvent({
           type: 'cool_boost',
           nodeId: node.id,
@@ -2170,6 +2290,24 @@
           y: node.y + node.height * 0.5,
           coolant: coolRes
         });
+      }
+    }
+
+    if (!wasWasteBlocked && node.isWasteBlocked) {
+      pushFxEvent({
+        type: 'waste_blocked',
+        nodeId: node.id,
+        x: node.x + node.width * 0.5,
+        y: node.y + node.height * 0.5,
+        wasteBuffer: node.wasteBuffer
+      });
+      safeAudio('playWarning');
+      if (!state.tutorialFlags.wasteBlockedObserved) {
+        state.tutorialFlags.wasteBlockedObserved = true;
+        var wbQuip = pickQuip(BOOGIE_QUIPS.wasteBlocked);
+        if (wbQuip) {
+          setBoogieOverride(wbQuip.text, wbQuip.mood, 6.0);
+        }
       }
     }
 
@@ -2200,7 +2338,7 @@
       }
     }
 
-    node.isCoolBoosted = !node.isOverheated && node.coolBoostTimer > 0 && node.heat <= heatConf.coolBoostTemp;
+    node.isCoolBoosted = !node.isOverheated && !node.isWasteBlocked && node.coolBoostTimer > 0 && node.heat <= heatConf.coolBoostTemp;
   }
 
   function stepNode(node, dt) {
@@ -2232,6 +2370,9 @@
       node.efficiency = tidyMult;
       node.effectiveInterval = proc.processInterval / Math.max(0.1, node.efficiency);
       var hasPower = node.powerBuffer >= proc.powerCostPerCycle;
+      var cableRunnable = getIncomingConnections(node.id, 'in_power').length > 0 || getOutgoingConnections(node.id, 'out_raw').length > 0;
+      updatePowerStarvation(node, cableRunnable, hasPower, dt);
+
       if (hasPower) {
         node.processTimer += dt;
         if (node.processTimer >= node.effectiveInterval) {
@@ -2247,7 +2388,7 @@
       } else {
         node.processTimer = Math.min(node.processTimer, node.effectiveInterval * 0.5);
         node.status = 'no_power';
-        node.statusLabel = '電力待機';
+        node.statusLabel = node.isPowerStarved ? '電力不足' : '電力待機';
       }
       return;
     }
@@ -2264,14 +2405,19 @@
       if (mode === 'data') {
         var prof = getModuleDataProfile(node.config ? node.config.precision : 20);
         node.effectiveInterval = prof.processInterval / Math.max(0.1, node.efficiency);
-        var hasPow = node.powerBuffer >= 1;
+        var hasPow = node.powerBuffer >= (proc.powerCostPerCycle || 1);
         var hasData = node.inputBuffer >= 1;
+        var hasDataInPow = getIncomingConnections(node.id, 'in_power').length > 0;
+        var hasDataInPrim = getIncomingConnections(node.id, 'in_primary').length > 0;
+        var hasDataOutMain = getOutgoingConnections(node.id, 'out_main').length > 0;
+        var dataRunnable = hasDataInPow || ((hasData || hasDataInPrim) && (hasDataOutMain || hasData));
+        updatePowerStarvation(node, dataRunnable, hasPow, dt);
 
         if (hasPow && hasData) {
           node.processTimer += dt;
           if (node.processTimer >= node.effectiveInterval) {
             node.processTimer -= node.effectiveInterval;
-            node.powerBuffer = Math.max(0, node.powerBuffer - 1);
+            node.powerBuffer = Math.max(0, node.powerBuffer - (proc.powerCostPerCycle || 1));
             node.inputBuffer = Math.max(0, node.inputBuffer - 1);
             node.heat = clamp(node.heat + prof.heatPerCycle, CONFIG.BASE_TEMP, CONFIG.MAX_TEMP);
             node.lastOutputResource = prof.outputResource;
@@ -2284,12 +2430,15 @@
           node.processTimer = Math.min(node.processTimer, node.effectiveInterval * 0.5);
         }
 
-        if (node.isOverheated) {
+        if (node.isWasteBlocked) {
+          node.status = 'waste_blocked';
+          node.statusLabel = node.isOverheated ? '排熱詰まり (過熱)' : '排熱詰まり';
+        } else if (node.isOverheated) {
           node.status = 'overheat';
           node.statusLabel = '過熱警報 (50%)';
         } else if (!hasPow) {
           node.status = 'no_power';
-          node.statusLabel = '電力待機';
+          node.statusLabel = node.isPowerStarved ? '電力不足' : '電力待機';
         } else if (!hasData) {
           node.status = 'no_input';
           node.statusLabel = '生データ待機';
@@ -2315,6 +2464,12 @@
           deepWaterInCoolantIdx = node.coolantItems.indexOf('deep_water');
         }
         var hasDeepWater = node.inputBuffer >= 1 || deepWaterInCoolantIdx !== -1;
+        var filterRunnable =
+          getIncomingConnections(node.id, 'in_power').length > 0 ||
+          hasDeepWater ||
+          getIncomingConnections(node.id, 'in_primary').length > 0 ||
+          getIncomingConnections(node.id, 'in_coolant').length > 0;
+        updatePowerStarvation(node, filterRunnable, hasFilterPower, dt);
 
         if (hasFilterPower && hasDeepWater) {
           node.processTimer += dt;
@@ -2342,12 +2497,15 @@
           node.processTimer = Math.min(node.processTimer, node.effectiveInterval * 0.5);
         }
 
-        if (node.isOverheated) {
+        if (node.isWasteBlocked) {
+          node.status = 'waste_blocked';
+          node.statusLabel = node.isOverheated ? '排熱詰まり (過熱)' : '排熱詰まり';
+        } else if (node.isOverheated) {
           node.status = 'overheat';
           node.statusLabel = '過熱警報 (50%)';
         } else if (!hasFilterPower) {
           node.status = 'no_power';
-          node.statusLabel = '電力待機';
+          node.statusLabel = node.isPowerStarved ? '電力不足' : '電力待機';
         } else if (!hasDeepWater) {
           node.status = 'no_input';
           node.statusLabel = '深層水待機';
@@ -2455,7 +2613,11 @@
     if (node.partId === 'deep_water_intake') {
       node.efficiency = tidyMult;
       node.effectiveInterval = proc.processInterval / Math.max(0.1, node.efficiency);
-      if (node.powerBuffer >= proc.powerCostPerCycle) {
+      var hasIntakePow = node.powerBuffer >= proc.powerCostPerCycle;
+      var intakeRunnable = getIncomingConnections(node.id, 'in_power').length > 0 || getOutgoingConnections(node.id, 'out_water').length > 0;
+      updatePowerStarvation(node, intakeRunnable, hasIntakePow, dt);
+
+      if (hasIntakePow) {
         node.processTimer += dt;
         if (node.processTimer >= node.effectiveInterval) {
           node.processTimer -= node.effectiveInterval;
@@ -2470,7 +2632,7 @@
       } else {
         node.processTimer = Math.min(node.processTimer, node.effectiveInterval * 0.5);
         node.status = 'no_power';
-        node.statusLabel = '電力待機';
+        node.statusLabel = node.isPowerStarved ? '電力不足' : '電力待機';
       }
       return;
     }
@@ -2506,25 +2668,19 @@
     if (node.partId === 'hydrothermal_turbine') {
       node.efficiency = tidyMult;
       node.effectiveInterval = proc.processInterval / Math.max(0.1, node.efficiency);
-      var outPerHot = proc.outputPerHotWater || 2;
+      var outPerHot = proc.outputPerHotWater || 3;
 
-      if (node.pendingPowerOutputs <= 0 && node.inputBuffer >= 1) {
-        node.inputBuffer -= 1;
-        node.pendingPowerOutputs += outPerHot;
-      }
-
-      var isSpinning = node.pendingPowerOutputs > 0 || node.inputBuffer > 0;
-      if (node.pendingPowerOutputs > 0) {
+      if (node.inputBuffer >= 1) {
         node.processTimer += dt;
         if (node.processTimer >= node.effectiveInterval) {
           node.processTimer -= node.effectiveInterval;
-          node.pendingPowerOutputs -= 1;
-          if (node.pendingPowerOutputs <= 0 && node.inputBuffer >= 1) {
-            node.inputBuffer -= 1;
-            node.pendingPowerOutputs += outPerHot;
+          node.inputBuffer -= 1;
+          node.lastHotWaterTime = state.simTime;
+          var burstEmitted = 0;
+          for (var hb = 0; hb < outPerHot; hb += 1) {
+            burstEmitted += emitPacketFromPort(node, 'out_power', 'power', { powerAmount: 1.0 });
           }
-          emitPacketFromPort(node, 'out_power', 'power', { powerAmount: 1.5 });
-          if (!state.tutorialFlags.turbineStarted) {
+          if (burstEmitted > 0 && !state.tutorialFlags.turbineStarted) {
             state.tutorialFlags.turbineStarted = true;
             pushFxEvent({
               type: 'turbine_start',
@@ -2539,14 +2695,19 @@
           }
         }
       } else {
-        node.processTimer = 0;
+        node.processTimer = Math.min(node.processTimer, node.effectiveInterval * 0.5);
       }
 
       var maxRpm = proc.maxTurbineRpm || 360;
+      var hasHotIn = getIncomingConnections(node.id, 'in_hot').length > 0;
+      var recentlyFed = (state.simTime - (node.lastHotWaterTime || -999)) <= 1.9;
+      var isSpinning = node.inputBuffer > 0 || (hasHotIn && recentlyFed);
       var targetRpm = isSpinning
-        ? clamp(150 + node.inputBuffer * 40 + node.hotWaterRecentRate * 32, 160, maxRpm)
+        ? clamp(168 + node.inputBuffer * 36 + node.hotWaterRecentRate * 32, 175, maxRpm)
         : 0;
-      node.turbineRpm += (targetRpm - node.turbineRpm) * Math.min(1, dt * 3.5);
+      var coastRate = hasHotIn ? 0.55 : 1.8;
+      var rpmLerp = isSpinning ? Math.min(1, dt * 3.5) : Math.min(1, dt * coastRate);
+      node.turbineRpm += (targetRpm - node.turbineRpm) * rpmLerp;
       if (node.turbineRpm < 1 && targetRpm === 0) {
         node.turbineRpm = 0;
       }
@@ -2621,8 +2782,8 @@
       if (node.partId === 'emergency_battery') {
         batteryMW += part.process.powerGeneration || 12;
       } else if (node.partId === 'hydrothermal_turbine') {
-        if (node.turbineRpm > 20 || node.pendingPowerOutputs > 0 || node.inputBuffer > 0) {
-          turbineMW += part.process.powerGeneration || 18;
+        if (node.turbineRpm > 20 || node.inputBuffer > 0 || (state.simTime - (node.lastHotWaterTime || -999)) <= 1.25) {
+          turbineMW += part.process.powerGeneration || 24;
         }
       } else if (part.ports && part.ports.inputs) {
         for (var p = 0; p < part.ports.inputs.length; p += 1) {
@@ -2681,7 +2842,7 @@
 
     updateWireBottleneckFeedback();
     updateGlobalMetrics();
-    evaluateTutorialProgress({ silent: false });
+    evaluateTutorialProgress({ silent: false, dt: safeDt });
     computeGuideLinks();
 
     // オートセーブ積算（5秒ごと、変更があるか動作中のみ）
@@ -2815,6 +2976,40 @@
     return false;
   }
 
+  function isTurbineGenerating(minRpm, minProduced) {
+    var reqRpm = Number(minRpm !== undefined ? minRpm : 120);
+    var reqProd = Number(minProduced !== undefined ? minProduced : 0);
+    for (var i = 0; i < state.nodes.length; i += 1) {
+      var n = state.nodes[i];
+      if (n.partId !== 'hydrothermal_turbine') {
+        continue;
+      }
+      if (
+        n.turbineRpm >= reqRpm &&
+        (n.producedCount || 0) >= reqProd &&
+        getOutgoingConnections(n.id, 'out_power').length >= 1
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function areAllHeatNodesSafe(maxTemp) {
+    var limitTemp = Number(maxTemp !== undefined ? maxTemp : 55);
+    for (var i = 0; i < state.nodes.length; i += 1) {
+      var n = state.nodes[i];
+      if (n.isOverheated || n.isWasteBlocked) {
+        return false;
+      }
+      var part = PARTS_MAP[n.partId];
+      if (part && part.heat && part.heat.hasHeat && n.heat > limitTemp) {
+        return false;
+      }
+    }
+    return state.maxHeat <= limitTemp;
+  }
+
   function evaluateChecklistItem(item) {
     if (!item || !item.type) {
       return false;
@@ -2830,6 +3025,9 @@
       case 'count':
         return countPartNodes(item.partId) >= Number(item.target || 1);
 
+      case 'max_part_count':
+        return countPartNodes(item.partId) <= Number(item.max !== undefined ? item.max : 1);
+
       case 'active_connected_count': {
         var activeCount = 0;
         for (var i = 0; i < state.nodes.length; i += 1) {
@@ -2841,9 +3039,129 @@
         return activeCount >= Number(item.target || 1);
       }
 
+      case 'all_data_modules_precision': {
+        var minPrec = Number(item.minPrecision || 65);
+        var minMods = Number(item.minModules || 2);
+        var activeDataCount = 0;
+        for (var am = 0; am < state.nodes.length; am += 1) {
+          var dMod = state.nodes[am];
+          if (dMod.partId !== 'generic_module') {
+            continue;
+          }
+          if (dMod.config && dMod.config.mode === 'filter') {
+            continue;
+          }
+          var modPrec = Number(dMod.config && dMod.config.precision !== undefined ? dMod.config.precision : 20);
+          if (modPrec < minPrec) {
+            return false;
+          }
+          if (isNodeActiveAndConnectedTo(dMod, 'surface_uplink')) {
+            activeDataCount += 1;
+          }
+        }
+        return activeDataCount >= minMods;
+      }
+
+      case 'no_bottleneck': {
+        var maxRatio = Number(item.maxRatio !== undefined ? item.maxRatio : 0.15);
+        return (
+          countPartNodes('surface_uplink') >= 1 &&
+          getMaxUplinkBottleneckRatio() <= maxRatio &&
+          Boolean(state.tutorialFlags.highPurityDelivered)
+        );
+      }
+
+      case 'cooled_modules_count': {
+        var cooledReq = Number(item.target || 2);
+        var cooledCnt = 0;
+        for (var cm = 0; cm < state.nodes.length; cm += 1) {
+          var cMod = state.nodes[cm];
+          if (
+            cMod.partId === 'generic_module' &&
+            cMod.isCoolBoosted &&
+            !cMod.isOverheated &&
+            !cMod.isWasteBlocked
+          ) {
+            cooledCnt += 1;
+          }
+        }
+        return cooledCnt >= cooledReq;
+      }
+
+      case 'part_produced_count': {
+        var sumProduced = 0;
+        for (var pp = 0; pp < state.nodes.length; pp += 1) {
+          if (state.nodes[pp].partId === item.partId) {
+            sumProduced += state.nodes[pp].producedCount || 0;
+          }
+        }
+        return sumProduced >= Number(item.target || 1);
+      }
+
+      case 'max_temp_below':
+        return areAllHeatNodesSafe(item.maxTemp !== undefined ? item.maxTemp : 55);
+
+      case 'turbine_generating':
+        return isTurbineGenerating(
+          item.minRpm !== undefined ? item.minRpm : 120,
+          item.minProduced !== undefined ? item.minProduced : 3
+        );
+
+      case 'zero_trouble': {
+        for (var zt = 0; zt < state.nodes.length; zt += 1) {
+          var zn = state.nodes[zt];
+          if (zn.isPowerStarved || zn.isOverheated || zn.isWasteBlocked) {
+            return false;
+          }
+        }
+        return getMaxUplinkBottleneckRatio() <= 0.15;
+      }
+
+      case 'purified_coolant_delivered': {
+        var hasFilter = false;
+        for (var pf = 0; pf < state.nodes.length; pf += 1) {
+          var pfn = state.nodes[pf];
+          if (pfn.partId === 'generic_module' && pfn.config && pfn.config.mode === 'filter') {
+            hasFilter = true;
+            break;
+          }
+        }
+        return hasFilter && (state.tutorialFlags.purifiedCoolantDeliveredCount || 0) >= Number(item.target || 2);
+      }
+
+      case 'cooled_modules_below_temp': {
+        var reqCount = Number(item.targetCount || 2);
+        var limitT = Number(item.maxTemp !== undefined ? item.maxTemp : 45);
+        if (!areAllHeatNodesSafe(limitT)) {
+          return false;
+        }
+        var cooledDataCnt = 0;
+        for (var cd = 0; cd < state.nodes.length; cd += 1) {
+          var cdn = state.nodes[cd];
+          if (
+            cdn.partId === 'generic_module' &&
+            (!cdn.config || cdn.config.mode !== 'filter') &&
+            cdn.isCoolBoosted &&
+            !cdn.isOverheated &&
+            !cdn.isWasteBlocked
+          ) {
+            cooledDataCnt += 1;
+          }
+        }
+        return cooledDataCnt >= reqCount;
+      }
+
+      case 'turbine_and_tidy':
+        return (
+          isTurbineGenerating(
+            item.minRpm !== undefined ? item.minRpm : 120,
+            item.minProduced !== undefined ? item.minProduced : 1
+          ) && Boolean(state.isTidySync)
+        );
+
       case 'module_precision': {
         var minP = Number(item.minPrecision || 65);
-        var reqCount = Number(item.targetCount || 1);
+        var reqCnt = Number(item.targetCount || 1);
         var matched = 0;
         for (var m = 0; m < state.nodes.length; m += 1) {
           var mod = state.nodes[m];
@@ -2855,7 +3173,7 @@
             matched += 1;
           }
         }
-        return matched >= reqCount;
+        return matched >= reqCnt;
       }
 
       case 'clear_bottleneck_with_purity': {
@@ -2863,8 +3181,6 @@
         if (maxBn > 0.35) {
           return false;
         }
-        // 高純度データが一度でもアップリンクに届いた（または現在高純度接続稼働中）かつ、
-        // 2台以上がアップリンク接続されていること
         var connectedModules = 0;
         for (var k = 0; k < state.nodes.length; k += 1) {
           if (state.nodes[k].partId === 'generic_module' && isNodeActiveAndConnectedTo(state.nodes[k], 'surface_uplink')) {
@@ -2932,6 +3248,18 @@
     var mood = stepDef.mood || 'happy';
     var sub = stepDef.subMessages || {};
 
+    // 台数制限制約違反時は優先して警告ガイドを表示
+    for (var ci = 0; ci < stepDef.checklist.length; ci += 1) {
+      var chk = stepDef.checklist[ci];
+      if (chk.type === 'max_part_count' && !state.checklistStatus[chk.id]) {
+        var limitPart = PARTS_MAP[chk.partId];
+        var limitName = limitPart ? limitPart.name : chk.partId;
+        state.boogieMessage = '制約オーバーです、所長！「' + limitName + '」は ' + chk.max + '基以下に保たないとステージクリアになりません（解体で80%返金できます）。';
+        state.boogieMood = 'alert';
+        return;
+      }
+    }
+
     if (stepDef.step === 1) {
       var powerCable = state.checklistStatus.s1_power_cable;
       var powerMod = state.checklistStatus.s1_power_module;
@@ -2944,24 +3272,29 @@
         mood = 'happy';
       }
     } else if (stepDef.step === 2) {
-      if (getMaxUplinkBottleneckRatio() > 0.35 && !state.checklistStatus.s2_set_precision && sub.bottleneckDetected) {
+      if (getMaxUplinkBottleneckRatio() > 0.35 && !state.checklistStatus.s2_all_precision && sub.bottleneckDetected) {
         msg = sub.bottleneckDetected;
         mood = 'alert';
-      } else if (state.checklistStatus.s2_set_precision && !state.checklistStatus.s2_clear_bottleneck && sub.precisionReady) {
+      } else if (state.checklistStatus.s2_all_precision && state.checklistStatus.s2_no_bottleneck && !state.checklistStatus.s2_income_11 && sub.precisionReady) {
         msg = sub.precisionReady;
         mood = 'excited';
       }
     } else if (stepDef.step === 3) {
-      if (state.checklistStatus.s3_cool_module && !state.checklistStatus.s3_drain_waste && sub.waterConnected) {
+      if (state.checklistStatus.s3_cooled_modules && !state.checklistStatus.s3_vent_active && sub.waterConnected) {
         msg = sub.waterConnected;
         mood = 'happy';
       }
     } else if (stepDef.step === 4) {
-      if (state.tutorialFlags.turbineStarted && !state.checklistStatus.s4_turbine_power && sub.turbineSpinning) {
+      if (state.tutorialFlags.turbineStarted && !state.checklistStatus.s4_turbine_gen && sub.turbineSpinning) {
         msg = sub.turbineSpinning;
         mood = 'excited';
       }
     } else if (stepDef.step === 5) {
+      if (state.tutorialFlags.filterProduced && sub.filterReady) {
+        msg = sub.filterReady;
+        mood = 'excited';
+      }
+    } else if (stepDef.step === 6) {
       if (state.isTidySync && sub.tidyAchieved) {
         msg = sub.tidyAchieved;
         mood = 'excited';
@@ -2974,13 +3307,15 @@
 
   function evaluateTutorialProgress(options) {
     var opts = options || {};
+    var dt = Number.isFinite(opts.dt) && opts.dt > 0 ? opts.dt : 0;
     var stepIndex = clamp(state.tutorialStep, 1, TUTORIAL_STEPS.length) - 1;
     var stepDef = TUTORIAL_STEPS[stepIndex];
     if (!stepDef) {
-      return { advanced: false, step: state.tutorialStep };
+      return { advanced: false, step: state.tutorialStep, stepHoldTimer: state.stepHoldTimer || 0 };
     }
 
     var allDone = true;
+    var hasConstraintViolation = false;
     var statusMap = {};
     for (var i = 0; i < stepDef.checklist.length; i += 1) {
       var item = stepDef.checklist[i];
@@ -2988,15 +3323,42 @@
       statusMap[item.id] = done;
       if (!done) {
         allDone = false;
+        if (item.type === 'max_part_count') {
+          hasConstraintViolation = true;
+        }
       }
     }
     state.checklistStatus = statusMap;
 
+    var holdRequired = Number.isFinite(stepDef.holdSeconds)
+      ? Math.max(0, stepDef.holdSeconds)
+      : (CONFIG.STEP_HOLD_SECONDS || 3.0);
+
+    if (state.tutorialStep < TUTORIAL_STEPS.length) {
+      if (holdRequired <= 0) {
+        state.stepHoldTimer = 0;
+      } else if (allDone) {
+        state.stepHoldTimer = Math.min(holdRequired, (state.stepHoldTimer || 0) + dt);
+      } else if (hasConstraintViolation) {
+        state.stepHoldTimer = 0;
+      } else if (dt > 0) {
+        state.stepHoldTimer = Math.max(0, (state.stepHoldTimer || 0) - dt * 3.0);
+      }
+    } else {
+      state.stepHoldTimer = 0;
+    }
+
     var advanced = false;
-    if (allDone && state.tutorialStep < TUTORIAL_STEPS.length) {
+    var canAdvance =
+      allDone &&
+      state.tutorialStep < TUTORIAL_STEPS.length &&
+      (holdRequired <= 0 || (state.stepHoldTimer || 0) + 1e-6 >= holdRequired);
+
+    if (canAdvance) {
       var nextStep = state.tutorialStep + 1;
       var nextDef = TUTORIAL_STEPS[nextStep - 1];
       state.tutorialStep = nextStep;
+      state.stepHoldTimer = 0;
       advanced = true;
 
       // 新規パーツのアンロックをマージ
@@ -3048,6 +3410,7 @@
     return {
       advanced: advanced,
       step: state.tutorialStep,
+      stepHoldTimer: state.stepHoldTimer,
       checklistStatus: state.checklistStatus
     };
   }
@@ -3338,37 +3701,6 @@
       }
 
       if (gt.type === 'connect') {
-        // Step 2 で2台目モジュールへの電力・生データが未接続なら、まずそちらを補足誘導
-        if (gt.checklistId === 's2_connect_second_module') {
-          var modules = [];
-          for (var m = 0; m < state.nodes.length; m += 1) {
-            if (state.nodes[m].partId === 'generic_module') {
-              modules.push(state.nodes[m]);
-            }
-          }
-          var targetMod = modules.length >= 2 ? modules[modules.length - 1] : null;
-          if (targetMod) {
-            if (getIncomingConnections(targetMod.id, 'in_power').length === 0) {
-              var batPair = findPairNodesForGuide('emergency_battery', 'out_power', 'generic_module', 'in_power');
-              if (batPair) {
-                var powGl = buildConnectGuideLink(batPair.fromNode, 'out_power', targetMod, 'in_power', '2台目の汎用モジュールへ電力を分岐してください', false);
-                if (powGl) {
-                  links.push(powGl);
-                }
-              }
-            }
-            if (getIncomingConnections(targetMod.id, 'in_primary').length === 0) {
-              var cabPair = findPairNodesForGuide('submarine_cable', 'out_raw', 'generic_module', 'in_primary');
-              if (cabPair) {
-                var rawGl = buildConnectGuideLink(cabPair.fromNode, 'out_raw', targetMod, 'in_primary', '海底光ケーブルから2台目へ生データを分岐してください', false);
-                if (rawGl) {
-                  links.push(rawGl);
-                }
-              }
-            }
-          }
-        }
-
         var cPair = findPairNodesForGuide(gt.fromPart, gt.fromPort, gt.toPart, gt.toPort);
         if (cPair) {
           var linkObj = buildConnectGuideLink(cPair.fromNode, gt.fromPort, cPair.toNode, gt.toPort, gt.hintText, false);
@@ -3378,6 +3710,80 @@
           }
         }
       } else if (gt.type === 'place') {
+        // 既に必要な台数の対象パーツが配置済みなら未接続配線を案内する
+        if (gt.checklistId === 's2_two_active' && countPartNodes('generic_module') >= 2) {
+          var modules = [];
+          for (var m = 0; m < state.nodes.length; m += 1) {
+            if (state.nodes[m].partId === 'generic_module') {
+              modules.push(state.nodes[m]);
+            }
+          }
+          var targetMod = modules[modules.length - 1];
+          if (targetMod) {
+            if (getIncomingConnections(targetMod.id, 'in_power').length === 0) {
+              var batPair = findPairNodesForGuide('emergency_battery', 'out_power', 'generic_module', 'in_power');
+              if (batPair) {
+                var powGl = buildConnectGuideLink(batPair.fromNode, 'out_power', targetMod, 'in_power', '2台目の汎用モジュールへ電力を接続してください', false);
+                if (powGl) links.push(powGl);
+              }
+            }
+            if (getIncomingConnections(targetMod.id, 'in_primary').length === 0) {
+              var cabPair = findPairNodesForGuide('submarine_cable', 'out_raw', 'generic_module', 'in_primary');
+              if (cabPair) {
+                var rawGl = buildConnectGuideLink(cabPair.fromNode, 'out_raw', targetMod, 'in_primary', '海底光ケーブルから2台目へ生データを分岐してください', false);
+                if (rawGl) links.push(rawGl);
+              }
+            }
+            if (getOutgoingConnections(targetMod.id, 'out_main').length === 0) {
+              var upPair = findPairNodesForGuide('generic_module', 'out_main', 'surface_uplink', 'in_data');
+              if (upPair) {
+                var upGl = buildConnectGuideLink(targetMod, 'out_main', upPair.toNode, 'in_data', '2台目の汎用モジュールから地上アップリンクへ合流接続してください', false);
+                if (upGl) links.push(upGl);
+              }
+            }
+            if (links.length > 0) {
+              break;
+            }
+          }
+        }
+        if (gt.checklistId === 's3_cooled_modules' && countPartNodes('deep_water_intake') >= 1) {
+          var intakePowPair = findPairNodesForGuide('emergency_battery', 'out_power', 'deep_water_intake', 'in_power');
+          var intakeNode = intakePowPair ? intakePowPair.toNode : null;
+          if (intakePowPair && intakeNode && getIncomingConnections(intakeNode.id, 'in_power').length === 0) {
+            var ipGl = buildConnectGuideLink(intakePowPair.fromNode, 'out_power', intakeNode, 'in_power', '深層水インテークへ電力を接続してください', false);
+            if (ipGl) {
+              links.push(ipGl);
+              break;
+            }
+          }
+          var coolPair = findPairNodesForGuide('deep_water_intake', 'out_water', 'generic_module', 'in_coolant');
+          if (coolPair) {
+            var clGl = buildConnectGuideLink(coolPair.fromNode, 'out_water', coolPair.toNode, 'in_coolant', gt.hintText, false);
+            if (clGl) {
+              links.push(clGl);
+              break;
+            }
+          }
+        }
+        if (gt.checklistId === 's4_turbine_gen' && countPartNodes('hydrothermal_turbine') >= 1) {
+          var turbHotPair = findPairNodesForGuide('generic_module', 'out_waste', 'hydrothermal_turbine', 'in_hot');
+          if (turbHotPair && getIncomingConnections(turbHotPair.toNode.id, 'in_hot').length === 0) {
+            var thGl = buildConnectGuideLink(turbHotPair.fromNode, 'out_waste', turbHotPair.toNode, 'in_hot', gt.hintText, false);
+            if (thGl) {
+              links.push(thGl);
+              break;
+            }
+          }
+          var turbOutPair = findPairNodesForGuide('hydrothermal_turbine', 'out_power', 'generic_module', 'in_power');
+          if (turbOutPair && getOutgoingConnections(turbOutPair.fromNode.id, 'out_power').length === 0) {
+            var toGl = buildConnectGuideLink(turbOutPair.fromNode, 'out_power', turbOutPair.toNode, 'in_power', '熱水タービンの電力をプラント設備へ供給してください', false);
+            if (toGl) {
+              links.push(toGl);
+              break;
+            }
+          }
+        }
+
         var placeSpot = findGuidePlacementSpot(gt.partId);
         var part = PARTS_MAP[gt.partId];
         links.push({
@@ -3393,11 +3799,39 @@
         break;
       } else if (gt.type === 'inspect_slider' || gt.type === 'mode_filter') {
         var targetNode = null;
+        var reqMinPrec = Number(gt.minPrecision || 65);
         for (var n = state.nodes.length - 1; n >= 0; n -= 1) {
-          if (state.nodes[n].partId === gt.partId) {
-            targetNode = state.nodes[n];
-            break;
+          var cand = state.nodes[n];
+          if (cand.partId !== gt.partId) {
+            continue;
           }
+          if (gt.type === 'inspect_slider') {
+            var isDataCand = !cand.config || cand.config.mode !== 'filter';
+            var candPrec = Number(cand.config && cand.config.precision !== undefined ? cand.config.precision : 20);
+            if (isDataCand && candPrec < reqMinPrec) {
+              targetNode = cand;
+              break;
+            }
+          } else {
+            if (!cand.config || cand.config.mode !== 'filter') {
+              targetNode = cand;
+            }
+          }
+        }
+        if (gt.type === 'mode_filter' && countPartNodes('generic_module') < 3) {
+          var filterSpot = findGuidePlacementSpot('generic_module');
+          var gmDef = PARTS_MAP.generic_module;
+          links.push({
+            kind: 'place',
+            partId: 'generic_module',
+            targetX: filterSpot.x,
+            targetY: filterSpot.y,
+            color: (gmDef && gmDef.theme && gmDef.theme.accent) || CONFIG.PALETTE.CYAN_NEON,
+            label: '濾過用の汎用モジュールを配置',
+            hintText: gt.hintText,
+            isEncyclopediaGuide: false
+          });
+          break;
         }
         if (targetNode) {
           links.push({
@@ -3639,6 +4073,7 @@
       funds: roundMoney(state.funds),
       totalEarned: roundMoney(state.totalEarned),
       tutorialStep: clamp(state.tutorialStep, 1, TUTORIAL_STEPS.length),
+      stepHoldTimer: Math.round((state.stepHoldTimer || 0) * 1000) / 1000,
       unlockedParts: state.unlockedParts.slice(),
       grantedSteps: state.grantedSteps.slice(),
       cableMode: state.cableMode === 'ortho' ? 'ortho' : 'bezier',
@@ -3660,8 +4095,13 @@
           inputBuffer: Math.round(n.inputBuffer * 100) / 100,
           coolantItems: n.coolantItems.slice(),
           coolBoostTimer: Math.round(n.coolBoostTimer * 100) / 100,
+          wasteBuffer: n.wasteBuffer || 0,
+          isWasteBlocked: Boolean(n.isWasteBlocked),
+          powerStarvedTimer: Math.round((n.powerStarvedTimer || 0) * 100) / 100,
+          isPowerStarved: Boolean(n.isPowerStarved),
           isOverheated: Boolean(n.isOverheated),
-          producedCount: n.producedCount || 0
+          producedCount: n.producedCount || 0,
+          portRrIndex: Object.assign({}, n.portRrIndex || {})
         };
       }),
       connections: state.connections.map(function (c) {
@@ -3717,6 +4157,9 @@
     fresh.funds = Number.isFinite(parsed.funds) && parsed.funds >= 0 ? roundMoney(parsed.funds) : CONFIG.INITIAL_FUNDS;
     fresh.totalEarned = Number.isFinite(parsed.totalEarned) && parsed.totalEarned >= 0 ? roundMoney(parsed.totalEarned) : 0;
     fresh.tutorialStep = clamp(Math.floor(Number(parsed.tutorialStep) || 1), 1, TUTORIAL_STEPS.length);
+    fresh.stepHoldTimer = Number.isFinite(parsed.stepHoldTimer) && parsed.stepHoldTimer >= 0
+      ? clamp(parsed.stepHoldTimer, 0, CONFIG.STEP_HOLD_SECONDS || 3.0)
+      : 0;
     fresh.cableMode = parsed.cableMode === 'ortho' ? 'ortho' : 'bezier';
     fresh.muted = Boolean(parsed.muted);
     fresh.guideLaserEnabled = parsed.guideLaserEnabled !== undefined ? Boolean(parsed.guideLaserEnabled) : true;
@@ -3761,8 +4204,13 @@
         highPurityDelivered: Boolean(parsed.tutorialFlags.highPurityDelivered),
         cooledObserved: Boolean(parsed.tutorialFlags.cooledObserved),
         overheatObserved: Boolean(parsed.tutorialFlags.overheatObserved),
+        wasteBlockedObserved: Boolean(parsed.tutorialFlags.wasteBlockedObserved),
+        powerStarvedObserved: Boolean(parsed.tutorialFlags.powerStarvedObserved),
         turbineStarted: Boolean(parsed.tutorialFlags.turbineStarted),
         filterProduced: Boolean(parsed.tutorialFlags.filterProduced),
+        purifiedCoolantDeliveredCount: Number.isFinite(parsed.tutorialFlags.purifiedCoolantDeliveredCount)
+          ? Math.max(0, Math.floor(parsed.tutorialFlags.purifiedCoolantDeliveredCount))
+          : 0,
         tidyNotified: Boolean(parsed.tutorialFlags.tidyNotified)
       });
     }
@@ -3782,6 +4230,16 @@
       var safeCoolantItems = Array.isArray(rawNode.coolantItems)
         ? rawNode.coolantItems.filter(function (r) { return r === 'deep_water' || r === 'purified_coolant'; })
         : [];
+      var safeRrIndex = {};
+      if (rawNode.portRrIndex && typeof rawNode.portRrIndex === 'object') {
+        var rrKeys = Object.keys(rawNode.portRrIndex);
+        for (var rk = 0; rk < rrKeys.length; rk += 1) {
+          var rv = Number(rawNode.portRrIndex[rrKeys[rk]]);
+          if (Number.isFinite(rv) && rv >= 0) {
+            safeRrIndex[rrKeys[rk]] = Math.floor(rv);
+          }
+        }
+      }
       var created = createNodeInstance(rawNode.partId, safeX, safeY, {
         id: typeof rawNode.id === 'string' && !validNodeIds[rawNode.id] ? rawNode.id : undefined,
         isStarter: Boolean(rawNode.isStarter),
@@ -3792,8 +4250,13 @@
         inputBuffer: rawNode.inputBuffer,
         coolantItems: safeCoolantItems,
         coolBoostTimer: rawNode.coolBoostTimer,
+        wasteBuffer: rawNode.wasteBuffer,
+        isWasteBlocked: Boolean(rawNode.isWasteBlocked),
+        powerStarvedTimer: rawNode.powerStarvedTimer,
+        isPowerStarved: Boolean(rawNode.isPowerStarved),
         isOverheated: Boolean(rawNode.isOverheated),
-        producedCount: rawNode.producedCount
+        producedCount: rawNode.producedCount,
+        portRrIndex: safeRrIndex
       });
       if (created) {
         validNodeIds[created.id] = true;
@@ -4038,6 +4501,10 @@
       overheatTemp: CONFIG.OVERHEAT_TEMP,
       isOverheated: node.isOverheated,
       isCoolBoosted: node.isCoolBoosted,
+      isWasteBlocked: Boolean(node.isWasteBlocked),
+      wasteBuffer: node.wasteBuffer || 0,
+      wasteBufferMax: (part.heat && part.heat.wasteBufferMax) || CONFIG.WASTE_BUFFER_MAX || 4,
+      isPowerStarved: Boolean(node.isPowerStarved),
       coolBoostTimer: Math.round(node.coolBoostTimer * 10) / 10,
       efficiency: node.efficiency,
       efficiencyPct: Math.round(node.efficiency * 100),
@@ -4059,16 +4526,21 @@
       isTidySync: state.isTidySync,
       tidyStats: Object.assign({}, state.tidyStats),
       tutorialStep: state.tutorialStep,
-      stepBadge: stepDef ? stepDef.badge : 'STEP 1/4',
+      stepHoldTimer: Math.round((state.stepHoldTimer || 0) * 100) / 100,
+      stepHoldRequired: stepDef && Number.isFinite(stepDef.holdSeconds) ? stepDef.holdSeconds : 0,
+      stepBadge: stepDef ? stepDef.badge : 'STEP 1/5',
       boogieStepLabel: stepDef ? stepDef.boogieStepLabel : 'STEP 1',
       boogieMood: state.boogieMood,
       boogieMessage: state.boogieMessage,
       checklist: stepDef
         ? stepDef.checklist.map(function (c) {
+            var isDone = Boolean(state.checklistStatus[c.id]);
             return {
               id: c.id,
+              type: c.type,
               label: c.label,
-              done: Boolean(state.checklistStatus[c.id])
+              done: isDone,
+              violated: c.type === 'max_part_count' && !isDone
             };
           })
         : [],
@@ -5841,7 +6313,10 @@
     // 5. ヘッダーテキスト＆状態LED（ベゼルリング付き）
     var ledColor = '#5d84a6';
     var ledPulse = 0.7;
-    if (node.status === 'overheat' || node.status === 'bottleneck') {
+    if (node.isWasteBlocked || node.status === 'waste_blocked') {
+      ledColor = '#ff662e';
+      ledPulse = 0.5 + 0.5 * Math.sin(time * 12);
+    } else if (node.status === 'overheat' || node.status === 'bottleneck') {
       ledColor = '#ff3b5c';
       ledPulse = 0.5 + 0.5 * Math.sin(time * 12);
     } else if (node.status === 'warning') {
@@ -5853,6 +6328,9 @@
     } else if (node.status === 'running') {
       ledColor = '#3df5b4';
       ledPulse = 0.8 + 0.2 * Math.sin(time * 4);
+    } else if (node.isPowerStarved) {
+      ledColor = '#ffc63a';
+      ledPulse = 0.45 + 0.55 * Math.sin(time * 8);
     } else if (node.status === 'no_power' || node.status === 'no_input') {
       ledColor = '#ffb830';
       ledPulse = 0.4 + 0.4 * Math.sin(time * 3);
@@ -6493,8 +6971,13 @@
     }
     ctx.restore();
 
-    // 右側ステータス強調テキスト（120%冷却 or 80℃超過熱、左右余白4px・maxWidth付き）
-    if (node.isOverheated) {
+    // 右側ステータス強調テキスト（排熱詰まり or 120%冷却 or 80℃超過熱、左右余白4px・maxWidth付き）
+    if (node.isWasteBlocked) {
+      ctx.font = '800 9px ' + CONFIG.FONT_FAMILY;
+      ctx.fillStyle = '#ff9c70';
+      ctx.textAlign = 'right';
+      ctx.fillText('排熱詰まり', ix + iw - 4, cy - 6, 54);
+    } else if (node.isOverheated) {
       ctx.font = '800 9px ' + CONFIG.FONT_FAMILY;
       ctx.fillStyle = '#ff7e96';
       ctx.textAlign = 'right';
@@ -7098,6 +7581,8 @@
     }
 
     // 下部RPM＆出力プレート
+    var turbPart = PARTS_MAP.hydrothermal_turbine;
+    var turbMwText = ((turbPart && turbPart.process && turbPart.process.powerGeneration) || 24) + ' MW';
     drawNodeFooterBar(
       ctx,
       ix,
@@ -7108,7 +7593,7 @@
       Math.round(node.turbineRpm || 0) + ' RPM',
       rpmRatio > 0.1 ? '#ffd84d' : '#8ab4cc',
       '700 9px ' + CONFIG.MONO_FONT_FAMILY,
-      '18 MW',
+      turbMwText,
       rpmRatio > 0.1 ? '#fff2a8' : '#688ca7',
       '700 9px ' + CONFIG.MONO_FONT_FAMILY,
       0.58
@@ -7466,6 +7951,12 @@
       } else if (evt.type === 'bottleneck') {
         addVfxRipple(evt.x, evt.y, 52, '#ff3b5c', 0.7);
         addVfxPopup(evt.x - 10, evt.y - 34, '⚠ 帯域渋滞!', '#ff5978', 1.45);
+      } else if (evt.type === 'waste_blocked') {
+        addVfxRipple(evt.x, evt.y, 64, '#ff662e', 0.75);
+        addVfxPopup(evt.x, evt.y - 42, '⚠ 排熱詰まり 4/4!', '#ff8c5a', 1.5);
+      } else if (evt.type === 'power_starved') {
+        addVfxRipple(evt.x, evt.y, 56, '#ffc63a', 0.68);
+        addVfxPopup(evt.x, evt.y - 36, '⚡ 電力不足!', '#ffd84d', 1.35);
       } else if (evt.type === 'vent_steam') {
         var burst = evt.count || 6;
         for (var vs = 0; vs < burst; vs += 1) {
@@ -7487,8 +7978,9 @@
         safeAudio('playSonar');
       } else if (evt.type === 'step_unlock') {
         spawnSonarWave(uiState.cssW * 0.5, uiState.cssH * 0.5, Math.max(uiState.cssW, uiState.cssH) * 0.7, '#ffd84d');
+        var isFreePlayStep = evt.step >= TUTORIAL_STEPS.length;
         uiState.unlockBanner = {
-          text: '✦ STEP ' + evt.step + ' 解放' + (evt.grantFunds > 0 ? '（助成金 +$' + evt.grantFunds + '）' : ''),
+          text: (isFreePlayStep ? '✦ FREE PLAY 完全解放' : '✦ STEP ' + evt.step + ' 解放') + (evt.grantFunds > 0 ? '（助成金 +$' + evt.grantFunds + '）' : ''),
           life: 0,
           maxLife: 3.4
         };
@@ -9231,8 +9723,12 @@
     if (statusEl) {
       statusEl.textContent = ins.statusLabel;
       statusEl.className = 'status-chip';
-      if (ins.status === 'overheat' || ins.status === 'bottleneck') {
+      if (ins.isWasteBlocked || ins.status === 'waste_blocked') {
+        statusEl.classList.add('is-waste-blocked');
+      } else if (ins.isOverheated || ins.status === 'overheat' || ins.status === 'bottleneck') {
         statusEl.classList.add('is-overheat');
+      } else if (ins.isPowerStarved) {
+        statusEl.classList.add('is-power-starved');
       } else if (ins.status === 'warning') {
         statusEl.classList.add('is-warning');
       } else if (ins.status === 'boosted') {
@@ -9439,8 +9935,13 @@
     }
 
     var listParts = [];
+    var allChecklistDone = snap.checklist.length > 0;
     for (var i = 0; i < snap.checklist.length; i += 1) {
-      listParts.push(snap.checklist[i].id + ':' + (snap.checklist[i].done ? '1' : '0'));
+      var chkItem = snap.checklist[i];
+      if (!chkItem.done) {
+        allChecklistDone = false;
+      }
+      listParts.push(chkItem.id + ':' + (chkItem.done ? '1' : '0') + ':' + (chkItem.violated ? 'v' : '0'));
     }
     var sig = listParts.join('|');
     if (sig !== uiState.lastChecklistSig) {
@@ -9455,8 +9956,31 @@
           if (item.done) {
             li.classList.add('is-done');
           }
+          if (item.violated) {
+            li.classList.add('is-violated');
+          }
           clEl.appendChild(li);
         }
+      }
+    }
+
+    var holdWrap = doc.getElementById('boogie-hold-wrap');
+    var holdLabel = doc.getElementById('boogie-hold-label');
+    var holdBar = doc.getElementById('boogie-hold-bar');
+    if (holdWrap) {
+      var holdReq = Number(snap.stepHoldRequired || 0);
+      var holdVal = clamp(Number(snap.stepHoldTimer || 0), 0, holdReq || 3.0);
+      var showHold = holdReq > 0 && snap.tutorialStep < TUTORIAL_STEPS.length;
+      holdWrap.classList.toggle('is-hidden', !showHold);
+      var charging = showHold && allChecklistDone && holdVal > 0;
+      holdWrap.classList.toggle('is-charging', charging);
+      if (holdLabel) {
+        holdLabel.textContent = holdVal.toFixed(1) + 's / ' + (holdReq || 3.0).toFixed(1) + 's';
+      }
+      if (holdBar) {
+        var holdPct = holdReq > 0 ? clamp((holdVal / holdReq) * 100, 0, 100) : 0;
+        holdBar.style.width = holdPct.toFixed(1) + '%';
+        holdBar.classList.toggle('is-charging', charging);
       }
     }
   }

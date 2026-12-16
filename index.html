@@ -24,7 +24,7 @@
       <div class="hud-telemetry" aria-live="polite">
         <div class="telemetry-pill pill-funds" title="保有資金（地上アップリンクから獲得）">
           <span class="pill-label">保有資金</span>
-          <strong id="stat-funds" class="pill-value">$80</strong>
+          <strong id="stat-funds" class="pill-value">$40</strong>
         </div>
         <div class="telemetry-pill pill-income" title="直近の1秒あたり収益レート">
           <span class="pill-label">収益速度</span>
@@ -42,9 +42,9 @@
           <span class="pill-label">美観補正</span>
           <strong class="pill-value">整頓待機</strong>
         </div>
-        <div class="telemetry-pill pill-step" title="現在のチュートリアル進行フェーズ">
+        <div class="telemetry-pill pill-step" title="現在のステージ進行フェーズ">
           <span class="pill-label">進行度</span>
-          <strong id="stat-step" class="pill-value">STEP 1/4</strong>
+          <strong id="stat-step" class="pill-value">STEP 1/5</strong>
         </div>
       </div>
 
@@ -163,6 +163,16 @@
         </div>
 
         <ul id="boogie-checklist" class="boogie-checklist" aria-label="現在のミッション目標"></ul>
+
+        <div id="boogie-hold-wrap" class="boogie-hold-wrap is-hidden" aria-live="polite">
+          <div class="boogie-hold-head">
+            <span class="boogie-hold-title">安定稼働チェック</span>
+            <strong id="boogie-hold-label" class="boogie-hold-label">0.0s / 3.0s</strong>
+          </div>
+          <div class="boogie-hold-track">
+            <div id="boogie-hold-bar" class="boogie-hold-bar" style="width: 0%;"></div>
+          </div>
+        </div>
 
         <div class="boogie-footer">
           <button id="btn-boogie-hint" type="button" class="hud-btn hud-btn-accent">✦ 次の接続を光線で指す</button>

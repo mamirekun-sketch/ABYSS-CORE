@@ -763,6 +763,22 @@ ul {
   animation: overheatPulse 1s ease-in-out infinite;
 }
 
+.status-chip.is-waste-blocked {
+  color: #ffd3bd;
+  background: linear-gradient(180deg, rgba(126, 38, 14, 0.44), rgba(74, 16, 8, 0.58));
+  border-color: rgba(255, 102, 46, 0.88);
+  text-shadow: 0 0 8px rgba(255, 96, 42, 0.65);
+  animation: wasteBlockedBlink 0.95s ease-in-out infinite;
+}
+
+.status-chip.is-power-starved {
+  color: #ffe898;
+  background: linear-gradient(180deg, rgba(96, 62, 10, 0.42), rgba(54, 32, 4, 0.56));
+  border-color: rgba(255, 198, 58, 0.76);
+  box-shadow: 0 0 10px rgba(255, 196, 56, 0.26);
+  text-shadow: 0 0 8px rgba(255, 202, 68, 0.45);
+}
+
 .eff-readout {
   font-size: 12.5px;
   font-weight: 800;
@@ -1284,9 +1300,9 @@ ul {
 .boogie-body {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 10px 12px 11px;
-  max-height: 460px;
+  gap: 7px;
+  padding: 9px 11px 10px;
+  max-height: 416px;
   overflow-y: auto;
   transition: max-height 0.28s ease, opacity 0.22s ease, padding 0.28s ease;
 }
@@ -1431,29 +1447,45 @@ ul {
 .boogie-checklist {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
+  max-height: 166px;
+  overflow-y: auto;
+  padding-right: 3px;
+}
+
+.boogie-checklist::-webkit-scrollbar {
+  width: 4px;
+}
+
+.boogie-checklist::-webkit-scrollbar-track {
+  background: rgba(2, 10, 24, 0.45);
+}
+
+.boogie-checklist::-webkit-scrollbar-thumb {
+  background: rgba(0, 240, 255, 0.28);
+  border: none;
 }
 
 .boogie-checklist li {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 7px;
-  padding: 5px 8px;
+  gap: 6px;
+  padding: 4px 7px;
   border-radius: 6px;
   background: rgba(4, 15, 32, 0.72);
   border: 1px solid rgba(110, 172, 212, 0.2);
-  font-size: 11.5px;
-  line-height: 1.38;
+  font-size: 11px;
+  line-height: 1.32;
   color: var(--text-primary);
-  transition: background 0.25s ease, border-color 0.25s ease, color 0.25s ease;
+  transition: background 0.25s ease, border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease;
 }
 
 .boogie-checklist li::before {
   content: "◇";
   flex-shrink: 0;
   color: var(--cyan-neon);
-  font-size: 11px;
+  font-size: 10.5px;
   margin-top: 1px;
   text-shadow: 0 0 6px rgba(0, 240, 255, 0.5);
 }
@@ -1470,6 +1502,121 @@ ul {
   color: var(--emerald-cool);
   font-weight: 800;
   text-shadow: 0 0 8px rgba(61, 245, 180, 0.85);
+}
+
+.boogie-checklist li.is-violated {
+  background: linear-gradient(135deg, rgba(86, 14, 28, 0.78), rgba(42, 6, 14, 0.9));
+  border-color: rgba(255, 62, 96, 0.84);
+  color: #ffc2ce;
+  box-shadow: 0 0 12px rgba(255, 58, 94, 0.26), inset 0 0 8px rgba(255, 58, 94, 0.16);
+  animation: violatedPulse 1.4s ease-in-out infinite;
+}
+
+.boogie-checklist li.is-violated::before {
+  content: "▲";
+  color: #ff4f70;
+  font-weight: 800;
+  text-shadow: 0 0 8px rgba(255, 58, 94, 0.9);
+}
+
+/* 安定稼働チェック（3.0s 維持プログレスバー） */
+.boogie-hold-wrap {
+  padding: 6px 9px 7px;
+  border-radius: 7px;
+  background: linear-gradient(180deg, rgba(4, 18, 38, 0.86) 0%, rgba(2, 10, 22, 0.94) 100%);
+  border: 1px solid rgba(0, 240, 255, 0.28);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.65), 0 0 10px rgba(0, 240, 255, 0.08);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background var(--transition-fast);
+}
+
+.boogie-hold-wrap.is-charging {
+  border-color: rgba(242, 207, 130, 0.74);
+  background: linear-gradient(180deg, rgba(8, 32, 58, 0.9) 0%, rgba(4, 16, 34, 0.96) 100%);
+  box-shadow: inset 0 1px 6px rgba(0, 0, 0, 0.6), 0 0 14px rgba(0, 240, 255, 0.26), 0 0 8px rgba(255, 211, 90, 0.22);
+}
+
+.boogie-hold-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.boogie-hold-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--cyan-soft);
+}
+
+.boogie-hold-title::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(0, 240, 255, 0.72);
+  box-shadow: 0 0 6px rgba(0, 240, 255, 0.6);
+}
+
+.boogie-hold-wrap.is-charging .boogie-hold-title {
+  color: #fff2be;
+}
+
+.boogie-hold-wrap.is-charging .boogie-hold-title::before {
+  background: var(--gold-accent);
+  box-shadow: 0 0 8px var(--gold-accent);
+  animation: liveBlink 0.75s ease-in-out infinite;
+}
+
+.boogie-hold-label {
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--cyan-soft);
+}
+
+.boogie-hold-wrap.is-charging .boogie-hold-label {
+  color: var(--gold-accent);
+  text-shadow: 0 0 8px rgba(255, 211, 90, 0.55);
+}
+
+.boogie-hold-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.09) 0px,
+      rgba(255, 255, 255, 0.09) 1px,
+      transparent 1px,
+      transparent 25%
+    ),
+    rgba(2, 8, 18, 0.96);
+  border: 1px solid rgba(114, 178, 218, 0.3);
+  overflow: hidden;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+
+.boogie-hold-bar {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(0, 148, 202, 0.82), rgba(0, 240, 255, 0.9));
+  box-shadow: 0 0 8px rgba(0, 240, 255, 0.38);
+  transition: width 0.14s linear, filter 0.2s ease, box-shadow 0.2s ease;
+}
+
+.boogie-hold-wrap.is-charging .boogie-hold-bar,
+.boogie-hold-bar.is-charging {
+  background: linear-gradient(90deg, #00e5ff 0%, #3df5b4 48%, #ffd35a 100%);
+  background-size: 180% 100%;
+  box-shadow: 0 0 12px rgba(0, 240, 255, 0.65), 0 0 8px rgba(255, 211, 90, 0.45);
+  transition: width 0.1s linear;
+  animation: holdChargeShimmer 1.2s linear infinite;
 }
 
 .boogie-footer {
@@ -2331,6 +2478,35 @@ ul {
   }
 }
 
+@keyframes wasteBlockedBlink {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(255, 102, 46, 0.45), inset 0 0 6px rgba(255, 84, 34, 0.28);
+    border-color: rgba(255, 102, 46, 0.88);
+  }
+  50% {
+    box-shadow: 0 0 18px rgba(255, 84, 34, 0.9), inset 0 0 12px rgba(255, 118, 46, 0.52);
+    border-color: rgba(255, 164, 96, 0.95);
+  }
+}
+
+@keyframes violatedPulse {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(255, 58, 94, 0.24), inset 0 0 6px rgba(255, 58, 94, 0.14);
+  }
+  50% {
+    box-shadow: 0 0 15px rgba(255, 58, 94, 0.52), inset 0 0 10px rgba(255, 58, 94, 0.26);
+  }
+}
+
+@keyframes holdChargeShimmer {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 180% 50%;
+  }
+}
+
 /* ==========================================================================
    12. レスポンシブ調整 (1280px以下 〜 モバイル幅まで非重複保証)
    ========================================================================== */
@@ -2484,8 +2660,8 @@ ul {
   }
 
   .boogie-body {
-    padding: 8px 9px 9px;
-    gap: 7px;
+    padding: 7px 9px 8px;
+    gap: 6px;
   }
 
   .boogie-avatar-wrap {
@@ -2506,9 +2682,13 @@ ul {
     font-size: 11.5px;
   }
 
+  .boogie-checklist {
+    max-height: 138px;
+  }
+
   .boogie-checklist li {
-    font-size: 10.8px;
-    padding: 4px 7px;
+    font-size: 10.4px;
+    padding: 3.5px 6px;
   }
 
   .encyclopedia-layout {
@@ -2578,7 +2758,11 @@ ul {
   }
 
   #boogie-dock .boogie-body {
-    max-height: 190px;
+    max-height: 196px;
+  }
+
+  #boogie-dock .boogie-checklist {
+    max-height: 104px;
   }
 
   #parts-dock {
@@ -2645,9 +2829,13 @@ ul {
 
 @media (max-height: 700px) {
   #boogie-dock .boogie-body {
-    max-height: 290px;
-    gap: 7px;
-    padding: 8px 10px;
+    max-height: 278px;
+    gap: 6px;
+    padding: 7px 10px 8px;
+  }
+
+  #boogie-dock .boogie-checklist {
+    max-height: 120px;
   }
 
   #parts-dock {
